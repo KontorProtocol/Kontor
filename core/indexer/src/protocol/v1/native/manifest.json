@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "definition": "legacy-p1-native-genesis",
-  "source_commit": "99aeb17c57927fdfa051a353dea2bf4960784675",
+  "source_commit": "396246fca3db0fc032a8c5d847f370fbffdf235f",
   "contracts": [
     {
       "id": 1,
       "name": "token",
-      "sha256": "c7c36da14b4d62ea3aae246cfb9e129d4cb2cf0244c481e002d206a60e7e8010",
+      "sha256": "afe1bb38309c2105503d21a660156b748de0b32865024294184aa2f889ad2b25",
       "privileged": true,
       "deposit_exempt": true,
       "unrecorded_results": [
@@ -18,7 +18,7 @@
     {
       "id": 2,
       "name": "filestorage",
-      "sha256": "ef06db057858776e5a8667868a3a599b04a05186f1591fec0d06d56cb1725a4f",
+      "sha256": "b851663246cdb7fb0ecc13096e4ba2a613b1caaf3f3ffc80df000dfc1a13a9e2",
       "privileged": true,
       "deposit_exempt": false,
       "unrecorded_results": [],
@@ -27,7 +27,7 @@
     {
       "id": 3,
       "name": "staking",
-      "sha256": "ac4957df0e8cf94257f18062bcb4d90f28f588affb66cb283b4bbe2df8b09bb4",
+      "sha256": "20d71e174b97417caec0149ed50344dbc2b4d1fbec5272d2219722965f508ddb",
       "privileged": true,
       "deposit_exempt": false,
       "unrecorded_results": [],
@@ -36,7 +36,7 @@
     {
       "id": 4,
       "name": "system",
-      "sha256": "8e49fe3cb2268d017eb359e554f9ccb8768cc980cc62093694f71890fe158935",
+      "sha256": "c96f9f6d42feb12e1eab07b8c636b382bd0a298caf2fe41a9000a88af0672e65",
       "privileged": true,
       "deposit_exempt": false,
       "unrecorded_results": [],
@@ -45,7 +45,7 @@
     {
       "id": 5,
       "name": "nft",
-      "sha256": "a4b90115550fe1fa542b14e7e8a0c80cc47cfec99e5de18024a0fd3b066b49f5",
+      "sha256": "0e9add6653d96f9a8e13ebe0328ec62612b62dc4cc58b32845c2a0ab2afd2e42",
       "privileged": true,
       "deposit_exempt": false,
       "unrecorded_results": [],
@@ -55,8 +55,8 @@
   "files": {
     "build.json": "381101290c0c1ca96b0feb6cda509290cb9e7ea685aa39e53a0e1feed04cbf3b",
     "toolchain.json": "5d67fd8467494beb1f27d8d016a64a33352a4ce78497e4ad96d8af6f9069a15d",
-    "provenance.json": "5e79cb1f08b992395658bfe9a017ef5c01f1d61ab2057eaaec21b3c6bebfe6c4",
-    "provenance.bin": "8b664bc1b35f1935354cc0d4f147c6405645ac65d621a7d9a0720046d707e56c"
+    "provenance.json": "ad3f081743f08efb9664d30aca9bf7de5101b3e2f53f842b69b7b5d5359197b5",
+    "provenance.bin": "0e41794e776ebbc7c33da9695816865c37cdbbea8a7f863316b25555f7043f4f"
   },
   "core_signer_id": 1
 }
