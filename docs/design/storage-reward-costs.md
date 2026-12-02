@@ -111,3 +111,42 @@ the file's members, and cleanup uses the same number of bounded calls. No
 membership cap, per-block host payout scan, packed reward record or
 reward-specific runtime path was added. Further bulk-record facilities should be
 justified by profiling rather than assumed necessary.
+
+## Four-field packed record experiment
+
+The test-only workload contract compares a regular map of records against a map
+of byte lists. Both store the same four signed 256-bit integers at key 7. The
+packed value concatenates four existing canonical integer encodings in field
+order. Both cases start from the same runtime savepoint with the same funded
+signers. The benchmark checks the values after replacement, update, deletion
+and rollback.
+
+| Operation on one record | Separate fields, fuel | Packed, fuel |
+| --- | ---: | ---: |
+| Insert four fields | 285,543 | 237,574 |
+| Read all fields | 74,415 | 46,838 |
+| Read, increment and save all fields | 350,636 | 270,268 |
+| Replace all fields | 285,038 | 237,069 |
+| Read one field | 31,834 | 26,047 |
+| Write one field | 91,699 | 239,838 |
+
+Fuel is the call budget consumed in one local Wasm run. Paid operations include
+deposit reservation and ordinary call overhead. Views run through the normal
+view entry point. These are measurements of this fixture and payload, not
+estimates of an entire reward claim or block.
+
+The ordinary record used four live rows totaling 160 key-and-value bytes;
+the packed record used one row totaling 138 bytes. These counts exclude SQLite
+page overhead, historical versions and the database’s derived indexes. Packing
+preserves the 132 bytes of numeric payload and removes repeated row framing
+and path bytes. The whole-record view made four value reads versus one.
+
+Storage ownership also changes. When another signer edited only the credit
+field, the ordinary layout assigned that signer a 40-gas storage deposit for
+the field. In the packed layout the signer assumed the whole 138-gas deposit.
+Whole-record writes are a plausible use when the fields are normally updated
+together by the same payer. Keep independently updated or independently funded
+fields separate. Packing also cannot eliminate one pending reward record for
+each affected host. Evaluate that choice in the direct-at-expiry comparison.
+
+Reproduce from `core` with `cargo test --locked -p indexer --lib packed_record_costs -- --ignored --nocapture`.
