@@ -32,13 +32,16 @@ async fn measure(
     rt.gauge = None;
     let outcome = outcome?;
     let fuel = limit - outcome.remaining_fuel;
-    let profile = gauge.report()?.profile.unwrap();
+    let report = gauge.report()?;
+    let profile = report.profile.unwrap();
     let calls = |op| profile.per_type.get(&op).map_or(0, |s| s.consumed_count);
     println!(
-        "{expr}: get={} set={} host_fuel={} total_fuel={fuel}",
+        "{expr}: call_budget_fuel={fuel} user_execution_fuel={} deposit_fuel={} system_fuel={} all_get={} all_set={}",
+        report.usage.user_fuel,
+        report.usage.deposit_fuel,
+        report.usage.system_fuel,
         calls(FuelDiscriminants::Get),
-        calls(FuelDiscriminants::Set),
-        profile.consumed_host_fuel
+        calls(FuelDiscriminants::Set)
     );
     Ok(outcome.result?)
 }

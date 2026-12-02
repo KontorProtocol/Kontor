@@ -130,10 +130,21 @@ and rollback.
 | Read one field | 31,834 | 26,047 |
 | Write one field | 91,699 | 239,838 |
 
-Fuel is the call budget consumed in one local Wasm run. Paid operations include
-deposit reservation and ordinary call overhead. Views run through the normal
+Fuel is the call budget consumed in one local Wasm run. A paid operation’s call budget includes deposit
+reservation. The benchmark prints execution and deposit fuel separately and
+reports the system work for fee handling. The combined Get/Set counters
+cover both the workload and the fee-handling calls. Views run through the normal
 view entry point. These are measurements of this fixture and payload, not
-estimates of an entire reward claim or block.
+estimates of an entire reward claim or block. The increment operation avoids
+string conversion and is the closest comparison for in-contract read-modify-write.
+The single-field view also includes the split map’s record-existence check.
+This experiment covers a single fixed-size record and omits ranges, secondary
+indexes and variable-length fields.
+
+For the increment, packed user execution consumed 132,268 fuel versus 190,636
+with separate fields. For the single-field write it consumed 101,838 versus
+51,699. The rest of the reported call budgets for these operations was the
+deposit reservation. An unsigned view appears under system fuel.
 
 The ordinary record used four live rows totaling 160 key-and-value bytes;
 the packed record used one row totaling 138 bytes. These counts exclude SQLite
