@@ -151,7 +151,7 @@ impl Guest for WorkloadStorage {
         let entry = m.packed().get(&7).unwrap();
         assert_eq!(m.packed().keys().collect::<Vec<_>>(), [7]);
         let original = entry.load();
-        let mut replacement = original.clone();
+        let mut replacement = original;
         replacement.credit = if local.credit == Integer::from(0) {
             Integer::from(1)
         } else {
