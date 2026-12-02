@@ -12,4 +12,10 @@ world root {
     export init: func(ctx: borrow<proc-context>) -> contract;
     export seed-entries: func(ctx: borrow<proc-context>, start: u32, count: u32);
     export entries-page: func(ctx: borrow<view-context>, cursor: option<string>, limit: u32, descending: bool) -> list<entry>;
+    export put-sample: func(ctx: borrow<proc-context>, packed: bool, key: u64, fields: list<string>);
+    export set-credit: func(ctx: borrow<proc-context>, packed: bool, key: u64, credit: string);
+    export sample: func(ctx: borrow<view-context>, packed: bool, key: u64) -> option<list<string>>;
+    export increment-sample: func(ctx: borrow<proc-context>, packed: bool, key: u64);
+    export credit: func(ctx: borrow<view-context>, packed: bool, key: u64) -> option<string>;
+    export remove-sample: func(ctx: borrow<proc-context>, packed: bool, key: u64) -> bool;
 }
