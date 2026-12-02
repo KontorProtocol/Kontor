@@ -45,7 +45,7 @@ Use this maintenance sequence after changing prelaunch P1:
 2. Run `tools/kontor sync-prelaunch --write`. It derives the observer manifest and
    lock from P1 and copies the qualification contract artifact. Without `--write`
    it rejects drift. The normal builder unit tests also check the checked-in pair.
-3. For the released P1 graph, verify the released definition and compute the implementation fingerprint with `tools/kontor freeze-execution first`. Then run
+3. For fresh-genesis development, update the writable P1 reference with `tools/kontor freeze-execution first --write`. Then run
    `tools/kontor freeze-execution observer --write`. Refresh the standalone
    `second` development reference when its shared source inputs changed.
 4. If coordinator inputs changed, run `tools/kontor freeze-consensus --write`.
@@ -741,7 +741,7 @@ current build with `tools/kontor freeze-execution first` and run qualification.
 The fingerprint is generated automatically. The freeze writer refuses to
 replace the released definition.
 
-The Signet P1 anchor comes from the image built at `c12450b3`. The observer
+The released Signet P1 anchor comes from the image built at `c12450b3`. Its definition and release pin are archived under `protocol-bundles/retained/signet-p1/`. The fresh storage network has its own P1 definition in `executor-first`. The observer
 qualification executor has its own definition and continues to use
 `tools/kontor freeze-execution observer --write` during development.
 The Rust generator resolves locked, unfiltered Cargo metadata offline.

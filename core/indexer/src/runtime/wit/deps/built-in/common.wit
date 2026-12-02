@@ -154,6 +154,8 @@ interface context {
     }
 
     resource view-context {
+        /// Bitcoin height of the execution or selected read snapshot.
+        block-height: func() -> u64;
         storage: func() -> view-storage;
         /// See `proc-context.contract`. View functions may also need
         /// to know which contract they're running in (e.g. for self-

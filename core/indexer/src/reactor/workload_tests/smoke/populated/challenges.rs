@@ -266,7 +266,10 @@ impl Challenges {
                 .values()
                 .find(|challenge| &challenge.agreement_id == id)
                 .map(|challenge| &challenge.challenge_id);
-            ensure!(actual.active && actual.active_challenge.as_ref() == expected);
+            ensure!(
+                actual.status == api::AgreementStatus::Active
+                    && actual.active_challenge.as_ref() == expected
+            );
             let descriptor = &baseline.descriptor;
             ensure!(
                 actual.agreement_id == *id

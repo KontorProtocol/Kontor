@@ -18,7 +18,7 @@ pub(super) fn begin_removal(
         .agreements()
         .get(&id)
         .expect("membership agreement exists");
-    let new = if agreement.active() {
+    let new = if agreement.status().load() == AgreementStatus::Active {
         rewards::per_host(agreement.storage_weight(), count - 1)?
     } else {
         Integer::default()

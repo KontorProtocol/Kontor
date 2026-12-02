@@ -13,6 +13,14 @@ impl built_in::context::HostViewContext for Runtime {
 }
 
 impl<T: Send> built_in::context::HostViewContextWithStore<T> for Runtime {
+    async fn block_height(
+        mut accessor: Access<'_, T, Self>,
+        _self: Resource<ViewContext>,
+    ) -> Result<u64> {
+        Fuel::BlockHeight.consume(&mut accessor)?;
+        accessor.get().view_block_height()
+    }
+
     async fn storage(
         mut accessor: Access<'_, T, Self>,
         self_: Resource<ViewContext>,

@@ -112,9 +112,8 @@ async fn filestorage_get_all_active_agreements(runtime: &mut Runtime) -> Result<
     join_n_distinct(runtime, &a1.agreement_id, 3).await?;
     let active = filestorage::get_all_active_agreements(runtime).await?;
     assert!(
-        active
-            .iter()
-            .any(|a| a.agreement_id == a1.agreement_id && a.active)
+        active.iter().any(|a| a.agreement_id == a1.agreement_id
+            && a.status == filestorage::AgreementStatus::Active)
     );
 
     // A second agreement that stays inactive should not be returned.
@@ -148,7 +147,7 @@ async fn filestorage_create_and_get(runtime: &mut Runtime) -> Result<()> {
 
     assert_eq!(got.agreement_id, created.agreement_id);
     assert_eq!(got.file_id, descriptor.file_id);
-    assert!(!got.active);
+    assert!(got.status == filestorage::AgreementStatus::Pending);
 
     // Check nodes via separate function
     let nodes = filestorage::get_agreement_nodes(runtime, &created.agreement_id).await?;
@@ -270,7 +269,7 @@ async fn filestorage_join_agreement(runtime: &mut Runtime) -> Result<()> {
     // Verify node is in agreement
     let agreement = filestorage::get_agreement(runtime, &created.agreement_id).await?;
     let agreement = agreement.expect("agreement should exist");
-    assert!(!agreement.active);
+    assert!(agreement.status == filestorage::AgreementStatus::Pending);
 
     let nodes = filestorage::get_agreement_nodes(runtime, &created.agreement_id).await?;
     assert_eq!(nodes.len(), 1);
@@ -323,16 +322,18 @@ async fn filestorage_admission_checks_bond(runtime: &mut Runtime) -> Result<()> 
     );
     assert_eq!(filestorage::get_agreement_nodes(runtime, b).await?.len(), 2);
     assert!(
-        !filestorage::get_agreement(runtime, b)
+        filestorage::get_agreement(runtime, b)
             .await?
             .unwrap()
-            .active
+            .status
+            == filestorage::AgreementStatus::Pending
     );
     assert_eq!(
         filestorage::get_node_reservation(runtime, joined.node_id).await?,
         required
     );
 
+    join_n_distinct(runtime, a, 2).await?;
     staking::begin_unstake(runtime, &signer).await??;
     assert!(filestorage::is_node_in_agreement(runtime, a, joined.node_id).await?);
     assert_eq!(
@@ -341,10 +342,11 @@ async fn filestorage_admission_checks_bond(runtime: &mut Runtime) -> Result<()> 
     );
     assert_eq!(filestorage::get_agreement_nodes(runtime, b).await?.len(), 2);
     assert!(
-        !filestorage::get_agreement(runtime, b)
+        filestorage::get_agreement(runtime, b)
             .await?
             .unwrap()
-            .active
+            .status
+            == filestorage::AgreementStatus::Pending
     );
     filestorage::leave_agreement(runtime, &signer, a).await??;
     assert_eq!(
@@ -356,7 +358,7 @@ async fn filestorage_admission_checks_bond(runtime: &mut Runtime) -> Result<()> 
         Err(Error::Message("withdrawal already requested".into()))
     );
     let nodes = filestorage::get_agreement_nodes(runtime, a).await?;
-    assert_eq!(nodes.len(), 1);
+    assert_eq!(nodes.len(), 3);
     assert!(has_node(&nodes, joined.node_id, false));
     assert_eq!(
         staking::get_stake(runtime, &signer).await?.unwrap().stake,
@@ -400,7 +402,7 @@ async fn filestorage_join_activates_at_min_nodes(runtime: &mut Runtime) -> Resul
     // Verify agreement is active
     let agreement = filestorage::get_agreement(runtime, &created.agreement_id).await?;
     let agreement = agreement.expect("agreement should exist");
-    assert!(agreement.active);
+    assert!(agreement.status == filestorage::AgreementStatus::Active);
 
     let nodes = filestorage::get_agreement_nodes(runtime, &created.agreement_id).await?;
     assert_eq!(nodes.len(), 3);
@@ -458,6 +460,8 @@ async fn filestorage_leave_agreement(runtime: &mut Runtime) -> Result<()> {
     let r1 = filestorage::join_agreement(runtime, &s1, &created.agreement_id).await??;
     let r2 = filestorage::join_agreement(runtime, &s2, &created.agreement_id).await??;
 
+    join_n_distinct(runtime, &created.agreement_id, 1).await?;
+
     // s1 leaves its own membership
     let result = filestorage::leave_agreement(runtime, &s1, &created.agreement_id).await??;
     assert_eq!(result.agreement_id, created.agreement_id);
@@ -465,7 +469,7 @@ async fn filestorage_leave_agreement(runtime: &mut Runtime) -> Result<()> {
 
     // Verify s1's node is removed, s2's remains active
     let nodes = filestorage::get_agreement_nodes(runtime, &created.agreement_id).await?;
-    assert_eq!(nodes.len(), 2);
+    assert_eq!(nodes.len(), 3);
     assert!(has_node(&nodes, r1.node_id, false));
     assert!(has_node(&nodes, r2.node_id, true));
 
@@ -521,7 +525,7 @@ async fn filestorage_leave_does_not_deactivate(runtime: &mut Runtime) -> Result<
 
     // Verify active
     let agreement = filestorage::get_agreement(runtime, &created.agreement_id).await?;
-    assert!(agreement.expect("exists").active);
+    assert!(agreement.expect("exists").status == filestorage::AgreementStatus::Active);
 
     // Leave nodes until below min_nodes (each signer leaves its own membership)
     filestorage::leave_agreement(runtime, &s1, &created.agreement_id).await??;
@@ -530,7 +534,7 @@ async fn filestorage_leave_does_not_deactivate(runtime: &mut Runtime) -> Result<
     // Agreement should still be active (no deactivation)
     let agreement = filestorage::get_agreement(runtime, &created.agreement_id).await?;
     let agreement = agreement.expect("agreement should exist");
-    assert!(agreement.active); // Still active!
+    assert!(agreement.status == filestorage::AgreementStatus::Active); // Still active!
 
     let nodes = filestorage::get_agreement_nodes(runtime, &created.agreement_id).await?;
     assert_eq!(nodes.len(), 3);
@@ -557,6 +561,7 @@ async fn filestorage_is_node_in_agreement(runtime: &mut Runtime) -> Result<()> {
     // Join node
     let joined = filestorage::join_agreement(runtime, &signer, &created.agreement_id).await??;
     let n1 = joined.node_id;
+    join_n_distinct(runtime, &created.agreement_id, 2).await?;
 
     // Node should be in agreement
     let is_in = filestorage::is_node_in_agreement(runtime, &created.agreement_id, n1).await?;
@@ -594,6 +599,7 @@ async fn filestorage_rejoin_after_leave(runtime: &mut Runtime) -> Result<()> {
     let created = filestorage::create_agreement(runtime, &signer, descriptor).await??;
     let joined = filestorage::join_agreement(runtime, &signer, &created.agreement_id).await??;
     let n1 = joined.node_id;
+    join_n_distinct(runtime, &created.agreement_id, 2).await?;
 
     // Verify node is in
     let is_in = filestorage::is_node_in_agreement(runtime, &created.agreement_id, n1).await?;
@@ -615,7 +621,7 @@ async fn filestorage_rejoin_after_leave(runtime: &mut Runtime) -> Result<()> {
     assert!(is_in);
 
     let nodes = filestorage::get_agreement_nodes(runtime, &created.agreement_id).await?;
-    assert_eq!(nodes.len(), 1);
+    assert_eq!(nodes.len(), 3);
 
     Ok(())
 }
@@ -646,7 +652,7 @@ async fn filestorage_join_after_activation_not_reactivated(runtime: &mut Runtime
 
     // Agreement should still be active
     let agreement = filestorage::get_agreement(runtime, &created.agreement_id).await?;
-    assert!(agreement.expect("exists").active);
+    assert!(agreement.expect("exists").status == filestorage::AgreementStatus::Active);
 
     let nodes = filestorage::get_agreement_nodes(runtime, &created.agreement_id).await?;
     assert_eq!(nodes.len(), 4);

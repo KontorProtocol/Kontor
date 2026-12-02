@@ -336,7 +336,7 @@ impl Population {
                     && actual.original_size == descriptor.original_size
                     && actual.filename == descriptor.filename
                     && actual.ledger_index == u64::try_from(index)?
-                    && actual.active
+                    && actual.status == api::AgreementStatus::Active
                     && actual.active_challenge.is_none()
                     && actual.storage_weight == expected.weight
                     && actual.required_collateral == expected.collateral,

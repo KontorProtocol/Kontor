@@ -181,7 +181,7 @@ pub(super) fn membership_changed(
         .memberships()
         .by_agreement_active(id.clone(), true)
         .len();
-    let new = if agreement.active() {
+    let new = if agreement.status().load() == AgreementStatus::Active {
         per_host(agreement.storage_weight(), count)?
     } else {
         Integer::default()

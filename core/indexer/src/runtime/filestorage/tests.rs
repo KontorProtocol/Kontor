@@ -1,9 +1,14 @@
 use anyhow::Result;
+use bitcoin::Network;
 use indexer_types::BlockRow;
 
-use super::api::{self, ChallengeStatus};
+use super::api::{self, AgreementStatus, ChallengeStatus};
+use crate::config::DEFAULT_VIEW_GAS_LIMIT;
 use crate::database::queries::insert_block;
+use crate::protocol::coordinator::linked::{execute_view, read_only_factory};
 use crate::reg_tester::random_x_only_pubkey;
+use crate::runtime::ownership::OwnerService;
+use crate::runtime::pool::new_linked;
 use crate::runtime::staking::api as staking;
 use crate::runtime::token::api as token;
 use crate::runtime::wit::Signer;
@@ -206,7 +211,7 @@ async fn admission_tracks_bond_withdrawal_and_rollback() -> Result<()> {
         staking::withdraw_stake(&mut runtime, &signer).await??;
         assert_eq!(
             api::join_agreement(&mut runtime, &signer, &agreement).await?,
-            Err(Error::Message("no bonded stake".into()))
+            Err(Error::Message("agreement activation window expired".into()))
         );
         assert!(
             api::get_agreement_nodes(&mut runtime, &agreement)
@@ -214,10 +219,11 @@ async fn admission_tracks_bond_withdrawal_and_rollback() -> Result<()> {
                 .is_empty()
         );
         assert!(
-            !api::get_agreement(&mut runtime, &agreement)
+            api::get_agreement(&mut runtime, &agreement)
                 .await?
                 .unwrap()
-                .active
+                .status
+                == AgreementStatus::Expired
         );
 
         runtime.storage.rollback_with_footprint(1).await?;
@@ -309,10 +315,11 @@ async fn collateral_capacity_uses_frozen_quotes_and_atomic_reservations() -> Res
             .is_empty()
     );
     assert!(
-        !api::get_agreement(&mut runtime, &b.agreement_id)
+        api::get_agreement(&mut runtime, &b.agreement_id)
             .await?
             .unwrap()
-            .active
+            .status
+            == AgreementStatus::Pending
     );
     assert!(
         api::join_agreement(&mut runtime, &hosts[0].1, &a.agreement_id)
@@ -377,6 +384,10 @@ async fn collateral_capacity_uses_frozen_quotes_and_atomic_reservations() -> Res
         )
         .await?;
         runtime.set_context(2, None, None, None).await;
+        for (_, signer) in &hosts[1..] {
+            staking::add_stake(&mut runtime, signer, b.required_collateral).await??;
+            api::join_agreement(&mut runtime, signer, &b.agreement_id).await??;
+        }
         api::leave_agreement(&mut runtime, &hosts[0].1, &b.agreement_id).await??;
         assert_eq!(
             api::get_node_reservation(&mut runtime, hosts[0].0).await?,
@@ -394,15 +405,12 @@ async fn collateral_capacity_uses_frozen_quotes_and_atomic_reservations() -> Res
         );
         api::leave_agreement(&mut runtime, &hosts[0].1, &b.agreement_id).await??;
         api::join_agreement(&mut runtime, &hosts[0].1, &b.agreement_id).await??;
-        for (_, signer) in &hosts[1..] {
-            staking::add_stake(&mut runtime, signer, b.required_collateral).await??;
-            api::join_agreement(&mut runtime, signer, &b.agreement_id).await??;
-        }
         assert!(
             api::get_agreement(&mut runtime, &b.agreement_id)
                 .await?
                 .unwrap()
-                .active
+                .status
+                == AgreementStatus::Active
         );
         let transient = api::create_agreement(
             &mut runtime,
@@ -434,10 +442,11 @@ async fn collateral_capacity_uses_frozen_quotes_and_atomic_reservations() -> Res
                 .is_none()
         );
         assert!(
-            !api::get_agreement(&mut runtime, &b.agreement_id)
+            api::get_agreement(&mut runtime, &b.agreement_id)
                 .await?
                 .unwrap()
-                .active
+                .status
+                == AgreementStatus::Pending
         );
         for (id, _) in &hosts[1..] {
             assert_eq!(
@@ -462,6 +471,162 @@ async fn collateral_capacity_uses_frozen_quotes_and_atomic_reservations() -> Res
         staking::get_validator(&mut runtime, &hosts[0].1)
             .await?
             .is_none()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn pending_agreements_expire_at_the_exclusive_deadline() -> Result<()> {
+    let (mut runtime, dir, name) = test_runtime().await?;
+    runtime.set_context(1, None, None, None).await;
+    let core = Signer::Core(Box::new(Signer::Nobody));
+    let mut hosts = Vec::new();
+    for _ in 0..3 {
+        let identity = runtime
+            .get_or_create_identity(&random_x_only_pubkey())
+            .await?;
+        let id = identity.signer_id();
+        let signer = Signer::Id(identity);
+        token::issue_to(
+            &mut runtime,
+            &core,
+            HolderRef::from(&signer),
+            Decimal::from("1000"),
+        )
+        .await??;
+        staking::add_stake(&mut runtime, &signer, Decimal::from("10")).await??;
+        hosts.push((id, signer));
+    }
+    let descriptor = |id: &str| make_descriptor(id.into(), vec![1; 32], 16, 100, "file".into());
+    for file in ["timely", "late"] {
+        api::create_agreement(&mut runtime, &hosts[0].1, descriptor(file)).await??;
+        for (_, signer) in &hosts[..2] {
+            api::join_agreement(&mut runtime, signer, file).await??;
+        }
+    }
+    let late = api::get_agreement(&mut runtime, "late").await?.unwrap();
+    assert_eq!((late.created_height, late.expires_at), (1, 289));
+    for height in [288, 289] {
+        insert_block(
+            &runtime.get_storage_conn(),
+            BlockRow::builder()
+                .height(height)
+                .hash(new_mock_block_hash(height as u32))
+                .relevant(true)
+                .build(),
+        )
+        .await?;
+        runtime.set_context(height, None, None, None).await;
+        if height == 288 {
+            assert!(
+                api::join_agreement(&mut runtime, &hosts[2].1, "timely")
+                    .await??
+                    .activated
+            );
+            assert_eq!(
+                api::get_agreement(&mut runtime, "late")
+                    .await?
+                    .unwrap()
+                    .status,
+                AgreementStatus::Pending
+            );
+            assert!(
+                api::leave_agreement(&mut runtime, &hosts[0].1, "late")
+                    .await?
+                    .is_err()
+            );
+        }
+    }
+
+    // No block hook ran. Both the view and the third join use the trusted height.
+    assert_eq!(
+        api::get_agreement(&mut runtime, "timely")
+            .await?
+            .unwrap()
+            .status,
+        AgreementStatus::Active
+    );
+    let pool = new_linked(
+        dir.path().to_owned(),
+        name,
+        read_only_factory(Network::Regtest, DEFAULT_VIEW_GAS_LIMIT)?,
+        1,
+    )?;
+    let service = OwnerService::new();
+    let address = super::address();
+    let expression = "get-agreement(\"late\")";
+    let direct = runtime.execute(None, None, &address, expression).await?;
+    assert_eq!(
+        execute_view(
+            &service,
+            pool.get().await?,
+            Network::Regtest,
+            (address.name, address.height, address.tx_index),
+            expression.to_owned()
+        )
+        .await?,
+        Ok(direct)
+    );
+    let expired = api::get_agreement(&mut runtime, "late").await?.unwrap();
+    assert_eq!(expired.status, AgreementStatus::Expired);
+    assert_eq!(
+        (expired.file_id, expired.ledger_index),
+        (late.file_id.clone(), late.ledger_index)
+    );
+    assert_eq!(
+        api::join_agreement(&mut runtime, &hosts[2].1, "late").await?,
+        Err(Error::Message("agreement activation window expired".into()))
+    );
+    assert_eq!(
+        api::get_agreement_nodes(&mut runtime, "late").await?.len(),
+        2
+    );
+    let timely = api::get_agreement(&mut runtime, "timely")
+        .await?
+        .unwrap()
+        .required_collateral;
+    for (id, signer) in &hosts[..2] {
+        assert_eq!(
+            api::get_node_reservation(&mut runtime, *id).await?,
+            timely + late.required_collateral
+        );
+        let stake = staking::get_stake(&mut runtime, signer).await?;
+        api::leave_agreement(&mut runtime, signer, "late").await??;
+        assert_eq!(staking::get_stake(&mut runtime, signer).await?, stake);
+        assert_eq!(api::get_node_reservation(&mut runtime, *id).await?, timely);
+        assert!(
+            api::leave_agreement(&mut runtime, signer, "late")
+                .await?
+                .is_err()
+        );
+    }
+    assert!(
+        api::create_agreement(&mut runtime, &hosts[0].1, descriptor("late"))
+            .await?
+            .is_err()
+    );
+    api::create_agreement(&mut runtime, &hosts[0].1, descriptor("retry")).await??;
+    assert_eq!(
+        api::get_agreement(&mut runtime, "retry")
+            .await?
+            .unwrap()
+            .ledger_index,
+        late.ledger_index + 1
+    );
+    runtime.storage.rollback_with_footprint(288).await?;
+    runtime.set_context(288, None, None, None).await;
+    assert_eq!(
+        api::get_agreement(&mut runtime, "late")
+            .await?
+            .unwrap()
+            .status,
+        AgreementStatus::Pending
+    );
+    assert!(api::get_agreement(&mut runtime, "retry").await?.is_none());
+    assert!(
+        api::join_agreement(&mut runtime, &hosts[2].1, "late")
+            .await??
+            .activated
     );
     Ok(())
 }

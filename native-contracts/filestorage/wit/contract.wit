@@ -21,6 +21,8 @@ world root {
     active: bool,
   }
 
+  enum agreement-status { pending, active, expired }
+
   record agreement-data {
     agreement-id: string,
     // ── File descriptor (folded in; was the host `file_metadata` row). The
@@ -39,7 +41,9 @@ world root {
     // the aggregated ledger tree lives at this slot (kontor-crypto 0.3.0
     // append-only model), replacing the old lexicographic-`file-id` position.
     ledger-index: u64,
-    active: bool,
+    created-height: u64,
+    expires-at: u64,
+    status: agreement-status,
     // The agreement's currently-open challenge, if any. Co-located so
     // "is this agreement already challenged?" is a point read, not a scan of
     // the active-challenge set. Maintained on challenge create/terminate.
