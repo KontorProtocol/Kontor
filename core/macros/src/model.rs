@@ -1,6 +1,6 @@
 use heck::ToPascalCase;
 use proc_macro2::{Span, TokenStream};
-use quote::quote;
+use quote::{format_ident, quote};
 use syn::{
     Attribute, DataEnum, DataStruct, Error, Fields, GenericArgument, Ident, PathArguments, Result,
     Type, spanned::Spanned,
@@ -201,6 +201,9 @@ pub fn generate_struct(
                             quote! {}
                         };
 
+                        let lookup_module = format_ident!("__{field_model_name}_packed_lookup");
+                        let lookup_key = format_ident!("__{field_model_name}LookupKey");
+                        let lookup_value = format_ident!("__{field_model_name}LookupValue");
                         special_models.push(quote! {
                             pub struct #field_model_name<__S> {
                                 pub base_path: stdlib::KeyPath,
@@ -240,6 +243,23 @@ pub fn generate_struct(
 
                                 pub fn range(&self, range: impl core::ops::RangeBounds<#k_ty>) -> stdlib::KeyRange<#k_ty, __S, #v_ty> {
                                     stdlib::KeyRange::new(self.ctx.clone(), self.base_path.clone(), range)
+                                }
+                            }
+
+                            // Isolate the optional lookup impl from the contract's existing
+                            // impl numbering, which contributes to Wasm symbol ordering.
+                            type #lookup_key = #k_ty;
+                            type #lookup_value = #v_ty;
+                            #[allow(non_snake_case)]
+                            mod #lookup_module {
+                                // Resolve user paths in the enclosing module, including super:: paths.
+                                use super::*;
+
+                                impl #impl_generics stdlib::PackedMap<#lookup_key, #lookup_value> for #field_model_name<__S>
+                                where #lookup_value: stdlib::Retrieve<__S> {
+                                    fn get_value(&self, key: &#lookup_key) -> Option<#lookup_value> {
+                                        stdlib::ReadStorage::__get(&self.ctx, self.base_path.push_element(key))
+                                    }
                                 }
                             }
 

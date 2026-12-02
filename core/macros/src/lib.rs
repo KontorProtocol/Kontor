@@ -13,6 +13,7 @@ mod index_decl;
 mod indexed;
 mod interface;
 mod model;
+mod packed;
 mod pagination;
 mod regtest;
 mod remap;
@@ -58,10 +59,15 @@ pub fn interface_test(input: TokenStream) -> TokenStream {
     interface::generate(config, true).into()
 }
 
-#[proc_macro_derive(Store)]
+#[proc_macro_derive(Store, attributes(storage))]
 pub fn derive_store(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     let name = &input.ident;
+    match packed::fields(&input) {
+        Ok(Some(f)) => return packed::store(name, f).into(),
+        Err(e) => return e.to_compile_error().into(),
+        Ok(None) => {}
+    }
     let generics = &input.generics;
 
     if !generics.params.is_empty() {
@@ -169,10 +175,15 @@ fn indexed_enum_tokens(name: &syn::Ident) -> proc_macro2::TokenStream {
     }
 }
 
-#[proc_macro_derive(Model)]
+#[proc_macro_derive(Model, attributes(storage))]
 pub fn derive_model(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     let name = &input.ident;
+    match packed::fields(&input) {
+        Ok(Some(f)) => return packed::model(&input, f).into(),
+        Err(e) => return e.to_compile_error().into(),
+        Ok(None) => {}
+    }
 
     let body = match &input.data {
         Data::Struct(data_struct) => model::generate_struct(data_struct, &input.attrs, name, false),
@@ -208,7 +219,7 @@ pub fn derive_model(input: TokenStream) -> TokenStream {
     .into()
 }
 
-#[proc_macro_derive(Storage, attributes(index))]
+#[proc_macro_derive(Storage, attributes(index, storage))]
 pub fn derive_storage(input: TokenStream) -> TokenStream {
     let mut tokens = derive_store(input.clone());
     tokens.extend(derive_model(input.clone()));
@@ -249,34 +260,43 @@ pub fn derive_storage(input: TokenStream) -> TokenStream {
     tokens
 }
 
-#[proc_macro_derive(Root)]
+#[proc_macro_derive(Root, attributes(storage))]
 pub fn derive_root(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
-    let name = &input.ident;
+    root_impl(&input)
+        .unwrap_or_else(|err| err.to_compile_error())
+        .into()
+}
 
-    let body = match &input.data {
+fn root_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
+    if let Some(attr) = input.attrs.iter().find(|a| a.path().is_ident("storage")) {
+        return Err(Error::new_spanned(
+            attr,
+            "declare the layout on a record inside the storage root",
+        ));
+    }
+    let name = &input.ident;
+    match &input.data {
         Data::Struct(data_struct) => root::generate_root_struct(data_struct, name),
         _ => Err(Error::new(
             name.span(),
             "Root derive only supports structs with named fields",
         )),
-    };
-
-    let body = match body {
-        Ok(body) => body,
-        Err(err) => return err.to_compile_error().into(),
-    };
-
-    quote! {
-        #body
     }
-    .into()
 }
 
-#[proc_macro_derive(StorageRoot)]
+#[proc_macro_derive(StorageRoot, attributes(storage))]
 pub fn derive_storage_root(input: TokenStream) -> TokenStream {
-    let mut tokens = derive_storage(input.clone());
-    tokens.extend(derive_root(input));
+    let parsed = match syn::parse::<DeriveInput>(input.clone()) {
+        Ok(parsed) => parsed,
+        Err(err) => return err.to_compile_error().into(),
+    };
+    let root = match root_impl(&parsed) {
+        Ok(root) => root,
+        Err(err) => return err.to_compile_error().into(),
+    };
+    let mut tokens = derive_storage(input);
+    tokens.extend(TokenStream::from(root));
     tokens
 }
 

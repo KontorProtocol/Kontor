@@ -40,9 +40,9 @@ const TAG_STR: u8 = 0x02;
 const TAG_TUPLE: u8 = 0x05;
 const TAG_DICT: u8 = 0x06; // interned structural-name reference (tag + 1-byte id)
 const DICT_LEN: usize = 1; // id width (≤ 256 interned names per type)
-const TAG_INT_ZERO: u8 = 0x14; // 0x14-n .. 0x14 .. 0x14+n
-const TAG_INT_MIN: u8 = 0x0C; // 8-byte negative
-const TAG_INT_MAX: u8 = 0x1C; // 8-byte positive
+pub(super) const TAG_INT_ZERO: u8 = 0x14; // 0x14-n .. 0x14 .. 0x14+n
+pub(super) const TAG_INT_MIN: u8 = 0x0C; // 8-byte negative
+pub(super) const TAG_INT_MAX: u8 = 0x1C; // 8-byte positive
 // 256-bit sign-magnitude (the `numerics` Integer/Decimal shape). Placed just
 // outside the 64-bit int range so the global order is 256neg < 64int < 256pos
 // (FDB-bignum-style); within a field the type is fixed, so only one pair appears.

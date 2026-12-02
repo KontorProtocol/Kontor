@@ -111,3 +111,98 @@ the file's members, and cleanup uses the same number of bounded calls. No
 membership cap, per-block host payout scan, packed reward record or
 reward-specific runtime path was added. Further bulk-record facilities should be
 justified by profiling rather than assumed necessary.
+
+## Choosing a record layout
+
+Use packing when the contract usually reads or replaces a small record as a
+whole and one signer should fund the full record. For a handwritten Rust
+record, opt in on the type:
+
+```rust
+#[derive(Clone, Storage)]
+#[storage(packed)]
+struct RewardAccount {
+    weight: Integer,
+    credit: Integer,
+}
+```
+
+For a record declared in the root WIT world, use its kebab-case name:
+
+```rust
+contract!(name = "rewards", storage = "reward-account: packed;");
+```
+
+The WIT interface keeps its ordinary record fields. Persistent storage uses
+one byte-list leaf with canonical field encodings in declaration order.
+Supported fields are bool, u32, i32, u64, i64, Integer and Decimal. Declare
+indexes on records with the default field layout.
+
+With `use stdlib::*`, a map of packed values supports
+`accounts.get_value(&key)` for a single point read, `accounts.set(&key, value)`
+for a whole-record write, and `accounts.remove(&key)` for deletion. A direct
+field model supports `try_load()`, `load()`, `set(value)` and `remove()`.
+For an option or variant, use the enclosing setter to transition to another
+case or to `None`. Removing the active variant payload directly leaves the
+variant without a discriminant. An all-zero record is present. Use `try_load()` when deletion is possible.
+
+Choose the layout before publishing. Publishing revised code creates a
+different contract address with its own state. Moving existing data there
+would require an explicit application operation.
+
+## Four-field packed record measurements
+
+The original test compared a regular map of records against a map of
+hand-encoded byte lists. The regression now uses generated packed records. Both store the same four signed 256-bit integers at key 7. The
+packed value concatenates four existing canonical integer encodings in field
+order. Both cases start from the same runtime savepoint with the same funded
+signers. The benchmark checks the values after replacement, update, deletion
+and rollback.
+
+The table reports call-budget fuel for the generated packed layout.
+
+| Operation on one record | Separate fields, fuel | Packed, fuel |
+| --- | ---: | ---: |
+| Insert four fields | 286,903 | 240,700 |
+| Read all fields | 75,998 | 50,275 |
+| Read, increment and save all fields | 352,424 | 275,659 |
+| Replace all fields | 286,398 | 240,195 |
+| Read one field | 33,220 | 29,391 |
+| Write one field | 93,061 | 244,991 |
+
+Fuel is the call budget consumed in one local Wasm run. A paid operation’s call budget includes deposit
+reservation. The benchmark prints execution and deposit fuel separately and
+reports the system work for fee handling. The combined Get/Set counters
+cover both the workload and the fee-handling calls. Views run through the normal
+view entry point. These are measurements of this fixture and payload, not
+estimates of an entire reward claim or block. The increment operation avoids
+string conversion and is the closest comparison for in-contract read-modify-write.
+The single-field view also includes the split map’s record-existence check.
+This experiment covers a single fixed-size record and omits ranges, secondary
+indexes and variable-length fields.
+
+For the increment, packed user execution consumed 137,659 fuel versus 192,424
+with separate fields. For the single-field write it consumed 106,991 versus
+53,061. The rest of the reported call budgets for these operations was the
+deposit reservation. An unsigned view appears under system fuel.
+
+The ordinary record used four live rows totaling 160 key-and-value bytes;
+the packed record used one row totaling 138 bytes. These counts exclude SQLite
+page overhead, historical versions and the database’s derived indexes. Packing
+preserves the 132 bytes of numeric payload and removes repeated row framing
+and path bytes. The whole-record view made four value reads versus one.
+
+Storage ownership also changes. When another signer edited only the credit
+field, the ordinary layout assigned that signer a 40-gas storage deposit for
+the field. In the packed layout the signer assumed the whole 138-gas deposit.
+Whole-record writes are a plausible use when the fields are normally updated
+together by the same payer. Keep independently updated or independently funded
+fields separate. Packing also cannot eliminate one pending reward record for
+each affected host. Evaluate that choice in the direct-at-expiry comparison.
+
+The regression compares the Rust and WIT
+record bytes with the original 132-byte encoding, checks the 138-gas deposit
+transfer, and asserts that the packed map read issues one Get and zero Exists.
+The direct field, option and variant cases use the same generated codec.
+
+Reproduce from `core` with `cargo test --locked -p indexer --lib packed_record_costs -- --nocapture`.

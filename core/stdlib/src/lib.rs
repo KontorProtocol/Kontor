@@ -82,3 +82,6 @@ pub trait CheckedArithmetics<E, Other = Self> {
 mod error {
     pub type Error = alloc::string::String;
 }
+
+mod packed;
+pub use packed::{PackedField, PackedMap, PackedModel};

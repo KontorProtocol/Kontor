@@ -34,3 +34,5 @@ pub(super) async fn snapshot(runtime: &Runtime, scenario: &str, population: usiz
     }
     Ok(())
 }
+
+mod packed_records;

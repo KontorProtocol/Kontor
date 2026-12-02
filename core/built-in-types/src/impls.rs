@@ -6,3 +6,12 @@
 mod context;
 mod numbers;
 mod numeric_storage;
+
+mod packed {
+    use stdlib::PackedField;
+
+    use crate::numbers_types::{Decimal, Integer};
+
+    impl PackedField for Integer {}
+    impl PackedField for Decimal {}
+}

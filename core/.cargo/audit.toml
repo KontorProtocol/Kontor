@@ -78,6 +78,13 @@ ignore = [
     # or when a compatible upstream backport becomes available.
     "RUSTSEC-2026-0387",
 
+    # Malachite's libp2p 0.56 stack requires curve25519-dalek 4.x through
+    # ed25519-dalek, x25519-dalek and snow. In the locked 4.1.3 release, the
+    # affected AVX-512 backend requires nightly Rust. CI and the release image
+    # use stable Rust 1.100.0. Recheck before changing the toolchain, backend
+    # or Dalek version. Remove when the graph uses a patched release (>=5.1.0).
+    "RUSTSEC-2026-0620",
+
     # libp2p-gossipsub remains version 0.49.5 because Malachite selects libp2p
     # 0.56. Its PRUNE unknown-topic backoff fix is backported in
     # core/vendor/libp2p-gossipsub and selected by the five current network

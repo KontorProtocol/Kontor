@@ -180,6 +180,28 @@ impl<__S: stdlib::ReadStorage + 'static> FibStorageCacheModel<__S> {
         stdlib::KeyRange::new(self.ctx.clone(), self.base_path.clone(), range)
     }
 }
+type __FibStorageCacheModelLookupKey = u64;
+type __FibStorageCacheModelLookupValue = FibValue;
+#[allow(non_snake_case)]
+mod __FibStorageCacheModel_packed_lookup {
+    use super::*;
+    impl<
+        __S: stdlib::ReadStorage + 'static,
+    > stdlib::PackedMap<
+        __FibStorageCacheModelLookupKey,
+        __FibStorageCacheModelLookupValue,
+    > for FibStorageCacheModel<__S>
+    where
+        __FibStorageCacheModelLookupValue: stdlib::Retrieve<__S>,
+    {
+        fn get_value(
+            &self,
+            key: &__FibStorageCacheModelLookupKey,
+        ) -> Option<__FibStorageCacheModelLookupValue> {
+            stdlib::ReadStorage::__get(&self.ctx, self.base_path.push_element(key))
+        }
+    }
+}
 impl<__S: stdlib::ReadStorage + 'static> stdlib::IndexScan<u64>
 for FibStorageCacheModel<__S> {
     type Storage = __S;
@@ -316,6 +338,29 @@ impl<
         range: impl core::ops::RangeBounds<u64>,
     ) -> stdlib::KeyRange<u64, __S, FibValue> {
         stdlib::KeyRange::new(self.ctx.clone(), self.base_path.clone(), range)
+    }
+}
+type __FibStorageCacheWriteModelLookupKey = u64;
+type __FibStorageCacheWriteModelLookupValue = FibValue;
+#[allow(non_snake_case)]
+mod __FibStorageCacheWriteModel_packed_lookup {
+    use super::*;
+    impl<
+        __S: stdlib::ReadStorage + stdlib::WriteStorage + stdlib::HasViewStorage
+            + 'static,
+    > stdlib::PackedMap<
+        __FibStorageCacheWriteModelLookupKey,
+        __FibStorageCacheWriteModelLookupValue,
+    > for FibStorageCacheWriteModel<__S>
+    where
+        __FibStorageCacheWriteModelLookupValue: stdlib::Retrieve<__S>,
+    {
+        fn get_value(
+            &self,
+            key: &__FibStorageCacheWriteModelLookupKey,
+        ) -> Option<__FibStorageCacheWriteModelLookupValue> {
+            stdlib::ReadStorage::__get(&self.ctx, self.base_path.push_element(key))
+        }
     }
 }
 impl<

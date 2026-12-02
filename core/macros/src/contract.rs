@@ -2,15 +2,15 @@ use darling::FromMeta;
 use heck::{ToPascalCase, ToSnakeCase};
 use proc_macro2::TokenStream;
 use quote::{ToTokens, quote};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use syn::Ident;
 use wit_parser::{Resolve, Type, TypeDefKind, TypeId, TypeOwner, WorldId};
 use wit_validator::Validator;
 
 use crate::index_decl::IndexPredicate;
-use crate::pagination;
 use crate::remap::REMAPPED_BUILT_INS;
+use crate::{packed, pagination};
 
 /// The world every contract's WIT declares. Also the prefix of a fully-qualified
 /// wit-bindgen selector for a type declared directly in that world.
@@ -38,6 +38,7 @@ pub struct Config {
     /// storage). `by`/`sort` fields are mapped to the generated snake_case Rust
     /// field names. `when` is last and uses Rust names inside `matches!`.
     indexed: Option<String>,
+    storage: Option<String>,
 }
 
 /// Translate one `name [by field…] [sort field] [include field…]` entry (the part
@@ -313,9 +314,79 @@ fn supports_storage(resolve: &Resolve, ty: Type) -> bool {
     }
 }
 
-fn type_attr_options(resolve: &Resolve, indexed: Option<&str>) -> TokenStream {
+fn packed_records<'a>(
+    resolve: &Resolve,
+    world: &BTreeMap<String, TypeId>,
+    indexed: &BTreeMap<String, Vec<IndexDeclSpec>>,
+    storage: Option<&'a str>,
+) -> BTreeSet<&'a str> {
+    let mut targets = BTreeSet::new();
+    for entry in storage
+        .unwrap_or_default()
+        .split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let (target, layout) = entry
+            .split_once(':')
+            .expect("storage entry must be record: layout");
+        let target = target.trim();
+        assert!(
+            packed::known_layout(layout.trim()),
+            "unknown storage layout `{layout}` for `{target}`"
+        );
+        assert!(
+            targets.insert(target),
+            "duplicate storage declaration for `{target}`"
+        );
+        let id = world
+            .get(target)
+            .unwrap_or_else(|| panic!("unknown storage target `{target}` in root world"));
+        let TypeDefKind::Record(record) = &resolve.types[*id].kind else {
+            panic!("packed storage target `{target}` must be a record declared in root");
+        };
+        assert!(
+            !indexed.contains_key(target),
+            "packed record `{target}` cannot declare indexes"
+        );
+        assert!(
+            !record.fields.is_empty(),
+            "packed record `{target}` must have fields"
+        );
+        for field in &record.fields {
+            assert!(
+                packed_scalar(resolve, field.ty),
+                "unsupported packed field `{target}.{}`",
+                field.name
+            );
+        }
+    }
+    targets
+}
+
+fn packed_scalar(resolve: &Resolve, ty: Type) -> bool {
+    match ty {
+        Type::Bool | Type::U32 | Type::S32 | Type::U64 | Type::S64 => true,
+        Type::Id(id) => {
+            let td = &resolve.types[id];
+            if let TypeDefKind::Type(inner) = td.kind {
+                return packed_scalar(resolve, inner);
+            }
+            matches!(td.name.as_deref(), Some("integer" | "decimal"))
+                && matches!(td.owner, TypeOwner::Interface(i) if resolve.id_of(i).as_deref() == Some("kontor:built-in/numbers-types"))
+        }
+        _ => false,
+    }
+}
+
+fn type_attr_options(
+    resolve: &Resolve,
+    indexed: Option<&str>,
+    storage: Option<&str>,
+) -> TokenStream {
     let by_record = parse_indexed(indexed);
     let world_named = world_types(resolve, root_world(resolve));
+    let packed = packed_records(resolve, &world_named, &by_record, storage);
     for (record, specs) in &by_record {
         validate_indexed_record(resolve, &world_named, record, specs);
         assert!(
@@ -353,6 +424,9 @@ fn type_attr_options(resolve: &Resolve, indexed: Option<&str>) -> TokenStream {
         let selector = format!("{owner}/{name}");
         let mut attrs = vec![quote! { #[derive(stdlib::Storage)] }];
         if td.owner == TypeOwner::World(root_world(resolve)) {
+            if packed.contains(name.as_str()) {
+                attrs.push(quote! { #[storage(packed)] });
+            }
             for spec in by_record.get(name).into_iter().flatten() {
                 attrs.push(
                     spec.render()
@@ -393,7 +467,11 @@ pub fn generate(config: Config) -> TokenStream {
     }
 
     let path = abs_path.to_string_lossy().to_string();
-    let type_attrs = type_attr_options(&resolve, config.indexed.as_deref());
+    let type_attrs = type_attr_options(
+        &resolve,
+        config.indexed.as_deref(),
+        config.storage.as_deref(),
+    );
     let pagination_bindings = pagination::local_bindings(&resolve).expect("validated pagination");
 
     // Same twin-family guard as import!: a built-in interface missing from the
@@ -510,6 +588,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn wit_layout_targets_are_validated_before_type_generation() {
+        let mut resolve = Resolve::default();
+        resolve
+            .push_str(
+                "test.wit",
+                "package test:layout; world root {
+            type amount = s64;
+            record small { units: amount, alive: bool }
+            record response { items: list<u32> }
+            record nested { inner: small }
+            variant outcome { missing, found(small) }
+        }",
+            )
+            .unwrap();
+        let attrs = type_attr_options(&resolve, None, Some("small: packed;")).to_string();
+        assert_eq!(attrs.matches("storage (packed)").count(), 1);
+        for entry in [
+            "typo: packed",
+            "amount: packed",
+            "response: packed",
+            "nested: packed",
+            "outcome: packed",
+            "small: split",
+            "small: packed; small: packed",
+            "small",
+        ] {
+            assert!(
+                std::panic::catch_unwind(|| type_attr_options(&resolve, None, Some(entry)))
+                    .is_err(),
+                "{entry}"
+            );
+        }
+        assert!(
+            std::panic::catch_unwind(|| type_attr_options(
+                &resolve,
+                Some("small: alive"),
+                Some("small: packed")
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
     fn response_lists_do_not_gain_storage_models_through_aliases() {
         let mut resolve = Resolve::default();
         resolve
@@ -536,7 +657,7 @@ mod tests {
         for name in ["items", "page", "response", "envelope"] {
             assert!(!supports_storage(&resolve, Type::Id(types[name])), "{name}");
         }
-        let attrs = type_attr_options(&resolve, None).to_string();
+        let attrs = type_attr_options(&resolve, None, None).to_string();
         assert!(attrs.contains("root/item"));
         assert!(attrs.contains("root/stored"));
         assert!(!attrs.contains("root/page"));
