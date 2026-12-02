@@ -112,10 +112,46 @@ membership cap, per-block host payout scan, packed reward record or
 reward-specific runtime path was added. Further bulk-record facilities should be
 justified by profiling rather than assumed necessary.
 
-## Four-field packed record experiment
+## Choosing a record layout
 
-The test-only workload contract compares a regular map of records against a map
-of byte lists. Both store the same four signed 256-bit integers at key 7. The
+Use packing when the contract usually reads or replaces a small record as a
+whole and one signer should fund the full record. For a handwritten Rust
+record, opt in on the type:
+
+```rust
+#[derive(Clone, Storage)]
+#[storage(packed)]
+struct RewardAccount {
+    weight: Integer,
+    credit: Integer,
+}
+```
+
+For a record declared in the root WIT world, use its kebab-case name:
+
+```rust
+contract!(name = "rewards", storage = "reward-account: packed;");
+```
+
+The WIT interface keeps its ordinary record fields. Persistent storage uses
+one byte-list leaf with canonical field encodings in declaration order.
+Supported fields are bool, u32, i32, u64, i64, Integer and Decimal. Declare
+indexes on records with the default field layout.
+
+With `use stdlib::*`, a map of packed values supports
+`accounts.get_value(&key)` for a single point read, `accounts.set(&key, value)`
+for a whole-record write, and `accounts.remove(&key)` for deletion. A direct
+field model supports `try_load()`, `load()`, `set(value)` and `remove()`.
+An all-zero record is present. Use `try_load()` when deletion is possible.
+
+Choose the layout before publishing. Publishing revised code creates a
+different contract address with its own state. Moving existing data there
+would require an explicit application operation.
+
+## Four-field packed record measurements
+
+The original test compared a regular map of records against a map of
+hand-encoded byte lists. The regression now uses generated packed records. Both store the same four signed 256-bit integers at key 7. The
 packed value concatenates four existing canonical integer encodings in field
 order. Both cases start from the same runtime savepoint with the same funded
 signers. The benchmark checks the values after replacement, update, deletion
@@ -160,4 +196,4 @@ together by the same payer. Keep independently updated or independently funded
 fields separate. Packing also cannot eliminate one pending reward record for
 each affected host. Evaluate that choice in the direct-at-expiry comparison.
 
-Reproduce from `core` with `cargo test --locked -p indexer --lib packed_record_costs -- --ignored --nocapture`.
+Reproduce from `core` with `cargo test --locked -p indexer --lib packed_record_costs -- --nocapture`.

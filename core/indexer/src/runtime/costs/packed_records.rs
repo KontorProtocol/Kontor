@@ -1,14 +1,16 @@
 use anyhow::Result;
 use futures_util::TryStreamExt;
-use indexer_types::Payment;
-use stdlib::KeyPath;
+use indexer_types::{Payment, deserialize, serialize};
+use stdlib::{KeyElement, KeyPath};
 
 use crate::reg_tester::random_x_only_pubkey;
 use crate::runtime::fuel::{FuelDiscriminants, FuelGauge};
 use crate::runtime::token::api as token;
 use crate::runtime::wit::Signer;
 use crate::runtime::wit::kontor::built_in::context::HolderRef;
-use crate::runtime::{ContractAddress, Decimal, Runtime, TransactionContext, from_wave_expr};
+use crate::runtime::{
+    ContractAddress, Decimal, Integer, Runtime, TransactionContext, from_wave_expr, to_wave_expr,
+};
 use crate::test_utils::test_runtime;
 
 async fn measure(
@@ -47,7 +49,6 @@ async fn measure(
 }
 
 #[tokio::test]
-#[ignore = "manual comparison of contract storage layouts"]
 async fn packed_record_costs() -> Result<()> {
     let (mut rt, _dir, _name) = test_runtime().await?;
     rt.set_context(1, Some(TransactionContext::builder().build()), None, None)
@@ -77,6 +78,48 @@ async fn packed_record_costs() -> Result<()> {
         .await??;
     }
     rt.execute_api(Some(&signer), &addr, "init()").await?;
+
+    let values = [1i64, 0, -3, 4].map(Integer::from);
+    let [weight, index, credit, remainder] = values.map(to_wave_expr);
+    let record =
+        format!("{{weight: {weight}, index: {index}, credit: {credit}, remainder: {remainder}}}");
+    rt.storage.savepoint().await?;
+    rt.execute_api(Some(&signer), &addr, &format!("exercise-packed({record})"))
+        .await?;
+    let map_key = KeyPath::new().push_interned(2).push_element(&7u64);
+    let reference: Vec<_> = values.iter().flat_map(KeyElement::encode).collect();
+    assert_eq!(reference.len(), 132);
+    for path in [&map_key, &KeyPath::new().push_interned(3)] {
+        let raw = rt.storage.get(i64::MAX as u64, id, path).await?.unwrap();
+        assert_eq!(deserialize::<Vec<u8>>(&raw)?, reference);
+    }
+    let gauge = FuelGauge::with_profiling();
+    rt.gauge = Some(gauge.clone());
+    let result = rt.execute(None, None, &addr, "sample(true, 7)").await?;
+    rt.gauge = None;
+    assert_eq!(
+        from_wave_expr::<Option<Vec<String>>>(&result).unwrap(),
+        ["1", "0", "-3", "4"]
+    );
+    let stats = gauge.report()?.profile.unwrap().per_type;
+    assert_eq!(stats[&FuelDiscriminants::Get].consumed_count, 1);
+    assert!(!stats.contains_key(&FuelDiscriminants::Exists));
+
+    for corrupt in [
+        reference[..131].to_vec(),
+        [reference.as_slice(), &[0]].concat(),
+        vec![0; 132],
+    ] {
+        rt.storage
+            .set(id, &map_key, &serialize(&corrupt)?, None, None)
+            .await?;
+        assert!(
+            rt.execute(None, None, &addr, "sample(true, 7)")
+                .await
+                .is_err()
+        );
+    }
+    rt.storage.rollback().await?;
 
     for packed in [false, true] {
         // Start both layouts with identical account balances and deposit ownership.

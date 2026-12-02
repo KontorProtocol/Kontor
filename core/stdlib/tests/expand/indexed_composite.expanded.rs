@@ -536,6 +536,28 @@ impl<__S: stdlib::ReadStorage + 'static> AgreementStorageAgreementsModel<__S> {
         stdlib::KeyRange::new(self.ctx.clone(), self.base_path.clone(), range)
     }
 }
+type __AgreementStorageAgreementsModelLookupKey = u64;
+type __AgreementStorageAgreementsModelLookupValue = Agreement;
+#[allow(non_snake_case)]
+mod __AgreementStorageAgreementsModel_packed_lookup {
+    use super::*;
+    impl<
+        __S: stdlib::ReadStorage + 'static,
+    > stdlib::PackedMap<
+        __AgreementStorageAgreementsModelLookupKey,
+        __AgreementStorageAgreementsModelLookupValue,
+    > for AgreementStorageAgreementsModel<__S>
+    where
+        __AgreementStorageAgreementsModelLookupValue: stdlib::Retrieve<__S>,
+    {
+        fn get_value(
+            &self,
+            key: &__AgreementStorageAgreementsModelLookupKey,
+        ) -> Option<__AgreementStorageAgreementsModelLookupValue> {
+            stdlib::ReadStorage::__get(&self.ctx, self.base_path.push_element(key))
+        }
+    }
+}
 impl<__S: stdlib::ReadStorage + 'static> stdlib::IndexScan<u64>
 for AgreementStorageAgreementsModel<__S> {
     type Storage = __S;
@@ -672,6 +694,29 @@ impl<
         range: impl core::ops::RangeBounds<u64>,
     ) -> stdlib::KeyRange<u64, __S, Agreement> {
         stdlib::KeyRange::new(self.ctx.clone(), self.base_path.clone(), range)
+    }
+}
+type __AgreementStorageAgreementsWriteModelLookupKey = u64;
+type __AgreementStorageAgreementsWriteModelLookupValue = Agreement;
+#[allow(non_snake_case)]
+mod __AgreementStorageAgreementsWriteModel_packed_lookup {
+    use super::*;
+    impl<
+        __S: stdlib::ReadStorage + stdlib::WriteStorage + stdlib::HasViewStorage
+            + 'static,
+    > stdlib::PackedMap<
+        __AgreementStorageAgreementsWriteModelLookupKey,
+        __AgreementStorageAgreementsWriteModelLookupValue,
+    > for AgreementStorageAgreementsWriteModel<__S>
+    where
+        __AgreementStorageAgreementsWriteModelLookupValue: stdlib::Retrieve<__S>,
+    {
+        fn get_value(
+            &self,
+            key: &__AgreementStorageAgreementsWriteModelLookupKey,
+        ) -> Option<__AgreementStorageAgreementsWriteModelLookupValue> {
+            stdlib::ReadStorage::__get(&self.ctx, self.base_path.push_element(key))
+        }
     }
 }
 impl<

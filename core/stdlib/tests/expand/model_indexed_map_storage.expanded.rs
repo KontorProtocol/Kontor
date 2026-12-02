@@ -590,6 +590,28 @@ impl<__S: stdlib::ReadStorage + 'static> ChallengeStorageChallengesModel<__S> {
         stdlib::KeyRange::new(self.ctx.clone(), self.base_path.clone(), range)
     }
 }
+type __ChallengeStorageChallengesModelLookupKey = u64;
+type __ChallengeStorageChallengesModelLookupValue = Challenge;
+#[allow(non_snake_case)]
+mod __ChallengeStorageChallengesModel_packed_lookup {
+    use super::*;
+    impl<
+        __S: stdlib::ReadStorage + 'static,
+    > stdlib::PackedMap<
+        __ChallengeStorageChallengesModelLookupKey,
+        __ChallengeStorageChallengesModelLookupValue,
+    > for ChallengeStorageChallengesModel<__S>
+    where
+        __ChallengeStorageChallengesModelLookupValue: stdlib::Retrieve<__S>,
+    {
+        fn get_value(
+            &self,
+            key: &__ChallengeStorageChallengesModelLookupKey,
+        ) -> Option<__ChallengeStorageChallengesModelLookupValue> {
+            stdlib::ReadStorage::__get(&self.ctx, self.base_path.push_element(key))
+        }
+    }
+}
 impl<__S: stdlib::ReadStorage + 'static> stdlib::IndexScan<u64>
 for ChallengeStorageChallengesModel<__S> {
     type Storage = __S;
@@ -726,6 +748,29 @@ impl<
         range: impl core::ops::RangeBounds<u64>,
     ) -> stdlib::KeyRange<u64, __S, Challenge> {
         stdlib::KeyRange::new(self.ctx.clone(), self.base_path.clone(), range)
+    }
+}
+type __ChallengeStorageChallengesWriteModelLookupKey = u64;
+type __ChallengeStorageChallengesWriteModelLookupValue = Challenge;
+#[allow(non_snake_case)]
+mod __ChallengeStorageChallengesWriteModel_packed_lookup {
+    use super::*;
+    impl<
+        __S: stdlib::ReadStorage + stdlib::WriteStorage + stdlib::HasViewStorage
+            + 'static,
+    > stdlib::PackedMap<
+        __ChallengeStorageChallengesWriteModelLookupKey,
+        __ChallengeStorageChallengesWriteModelLookupValue,
+    > for ChallengeStorageChallengesWriteModel<__S>
+    where
+        __ChallengeStorageChallengesWriteModelLookupValue: stdlib::Retrieve<__S>,
+    {
+        fn get_value(
+            &self,
+            key: &__ChallengeStorageChallengesWriteModelLookupKey,
+        ) -> Option<__ChallengeStorageChallengesWriteModelLookupValue> {
+            stdlib::ReadStorage::__get(&self.ctx, self.base_path.push_element(key))
+        }
     }
 }
 impl<

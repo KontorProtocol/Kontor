@@ -4,6 +4,16 @@ world root {
     include kontor:built-in/built-in;
     use kontor:built-in/context.{view-context, proc-context, contract};
 
+    use kontor:built-in/numbers-types.{integer};
+    record packed-sample {
+        weight: integer,
+        index: integer,
+        credit: integer,
+        remainder: integer,
+    }
+
+    export exercise-packed: func(ctx: borrow<proc-context>, value: packed-sample);
+
     record entry {
         key: string,
         value: string,

@@ -1,0 +1,32 @@
+error: declare the layout on a record inside the storage root
+  --> tests/ui/packed_field.rs:11:1
+   |
+11 | #[storage(packed)]
+   | ^^^^^^^^^^^^^^^^^^
+
+error[E0277]: packed fields must be bool, u32, i32, u64, i64, Integer or Decimal
+ --> tests/ui/packed_field.rs:4:17
+  |
+4 | #[derive(Clone, Storage)]
+  |                 ^^^^^^^ the trait `PackedField` is not implemented for `std::string::String`
+  |
+  = help: the following other types implement trait `PackedField`:
+            bool
+            i32
+            i64
+            u32
+            u64
+  = note: this error originates in the derive macro `Storage` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: packed fields must be bool, u32, i32, u64, i64, Integer or Decimal
+ --> tests/ui/packed_field.rs:7:11
+  |
+7 |     name: String,
+  |           ^^^^^^ the trait `PackedField` is not implemented for `std::string::String`
+  |
+  = help: the following other types implement trait `PackedField`:
+            bool
+            i32
+            i64
+            u32
+            u64
