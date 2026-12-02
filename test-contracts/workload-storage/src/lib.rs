@@ -150,8 +150,17 @@ impl Guest for WorkloadStorage {
         assert!(m.scalars().load() == scalars);
         let entry = m.packed().get(&7).unwrap();
         assert_eq!(m.packed().keys().collect::<Vec<_>>(), [7]);
-        m.packed().set(&7, entry.load());
-        assert_eq!(entry.load().credit, local.credit);
+        let original = entry.load();
+        let mut replacement = original.clone();
+        replacement.credit = if local.credit == Integer::from(0) {
+            Integer::from(1)
+        } else {
+            Integer::from(0)
+        };
+        let new_credit = replacement.credit;
+        m.packed().set(&7, replacement);
+        assert_eq!(entry.load().credit, new_credit);
+        m.packed().set(&7, original);
         m.set_choice(Choice::Empty);
         assert!(matches!(m.choice().load(), Choice::Empty));
     }

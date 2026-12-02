@@ -142,7 +142,9 @@ With `use stdlib::*`, a map of packed values supports
 `accounts.get_value(&key)` for a single point read, `accounts.set(&key, value)`
 for a whole-record write, and `accounts.remove(&key)` for deletion. A direct
 field model supports `try_load()`, `load()`, `set(value)` and `remove()`.
-An all-zero record is present. Use `try_load()` when deletion is possible.
+For an option or variant, use the enclosing setter to transition to another
+case or to `None`. Removing the active variant payload directly leaves the
+variant without a discriminant. An all-zero record is present. Use `try_load()` when deletion is possible.
 
 Choose the layout before publishing. Publishing revised code creates a
 different contract address with its own state. Moving existing data there
@@ -157,16 +159,16 @@ order. Both cases start from the same runtime savepoint with the same funded
 signers. The benchmark checks the values after replacement, update, deletion
 and rollback.
 
-The following table records the original handwritten benchmark.
+The table reports call-budget fuel for the generated packed layout.
 
 | Operation on one record | Separate fields, fuel | Packed, fuel |
 | --- | ---: | ---: |
-| Insert four fields | 285,543 | 237,574 |
-| Read all fields | 74,415 | 46,838 |
-| Read, increment and save all fields | 350,636 | 270,268 |
-| Replace all fields | 285,038 | 237,069 |
-| Read one field | 31,834 | 26,047 |
-| Write one field | 91,699 | 239,838 |
+| Insert four fields | 286,903 | 240,700 |
+| Read all fields | 75,998 | 50,275 |
+| Read, increment and save all fields | 352,424 | 275,659 |
+| Replace all fields | 286,398 | 240,195 |
+| Read one field | 33,220 | 29,391 |
+| Write one field | 93,061 | 244,991 |
 
 Fuel is the call budget consumed in one local Wasm run. A paid operation’s call budget includes deposit
 reservation. The benchmark prints execution and deposit fuel separately and
@@ -179,9 +181,9 @@ The single-field view also includes the split map’s record-existence check.
 This experiment covers a single fixed-size record and omits ranges, secondary
 indexes and variable-length fields.
 
-For the increment, packed user execution consumed 132,268 fuel versus 190,636
-with separate fields. For the single-field write it consumed 101,838 versus
-51,699. The rest of the reported call budgets for these operations was the
+For the increment, packed user execution consumed 137,659 fuel versus 192,424
+with separate fields. For the single-field write it consumed 106,991 versus
+53,061. The rest of the reported call budgets for these operations was the
 deposit reservation. An unsigned view appears under system fuel.
 
 The ordinary record used four live rows totaling 160 key-and-value bytes;
@@ -198,9 +200,7 @@ together by the same payer. Keep independently updated or independently funded
 fields separate. Packing also cannot eliminate one pending reward record for
 each affected host. Evaluate that choice in the direct-at-expiry comparison.
 
-With generated packing, the same four-field increment cost 275,659 fuel
-(352,424 with separate fields). Updating credit alone cost 244,991 fuel
-(93,061 with separate fields). The regression compares the Rust and WIT
+The regression compares the Rust and WIT
 record bytes with the original 132-byte encoding, checks the 138-gas deposit
 transfer, and asserts that the packed map read issues one Get and zero Exists.
 The direct field, option and variant cases use the same generated codec.
