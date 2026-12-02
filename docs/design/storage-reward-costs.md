@@ -157,6 +157,8 @@ order. Both cases start from the same runtime savepoint with the same funded
 signers. The benchmark checks the values after replacement, update, deletion
 and rollback.
 
+The following table records the original handwritten benchmark.
+
 | Operation on one record | Separate fields, fuel | Packed, fuel |
 | --- | ---: | ---: |
 | Insert four fields | 285,543 | 237,574 |
@@ -195,5 +197,12 @@ Whole-record writes are a plausible use when the fields are normally updated
 together by the same payer. Keep independently updated or independently funded
 fields separate. Packing also cannot eliminate one pending reward record for
 each affected host. Evaluate that choice in the direct-at-expiry comparison.
+
+With generated packing, the same four-field increment cost 275,659 fuel
+(352,424 with separate fields). Updating credit alone cost 244,991 fuel
+(93,061 with separate fields). The regression compares the Rust and WIT
+record bytes with the original 132-byte encoding, checks the 138-gas deposit
+transfer, and asserts that the packed map read issues one Get and zero Exists.
+The direct field, option and variant cases use the same generated codec.
 
 Reproduce from `core` with `cargo test --locked -p indexer --lib packed_record_costs -- --nocapture`.
