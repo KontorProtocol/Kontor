@@ -175,7 +175,8 @@ fn inject_resource_fault(bytes: &[u8], fault: Fault) -> Result<Vec<u8>> {
 }
 
 fn published_fixture_bytes(fault: Fault) -> Result<Vec<u8>> {
-    let compressed = include_bytes!("../../../../../../test-contracts/binaries/error_test.wasm.br");
+    // The fault cases depend on the exact instruction layout of the fixture from 9695a1cc.
+    let compressed = include_bytes!("fixtures/canonical-resource-error-test.wasm.br");
     ensure!(
         hex::encode(Sha256::digest(compressed)) == ORIGINAL_COMPRESSED_SHA256,
         "compressed error-test fixture changed"
