@@ -72,13 +72,21 @@ impl Baseline {
         reference: &DefinitionReference,
         consensus: &[u8],
     ) -> Result<Self> {
-        let executor = reference.id()?;
         let mut native = [0; 32];
         hex::decode_to_slice(NATIVE_GENESIS_ID, &mut native)?;
         ensure!(
             source(reference, NATIVE_MANIFEST)? == native,
             "baseline native artifacts differ from selected executor"
         );
+        Self::from_reference(chain, reference, consensus)
+    }
+
+    fn from_reference(
+        chain: ChainId,
+        reference: &DefinitionReference,
+        consensus: &[u8],
+    ) -> Result<Self> {
+        let executor = reference.id()?;
         let mut parameters = Encoder::default();
         parameters.fixed(b"KBP1")?;
         parameters.fixed(&chain.0)?;
@@ -117,7 +125,7 @@ impl Baseline {
             certificate_codec: 1,
             control_codec: 1,
             parameters_root: domain_digest(b"kontor/baseline-parameters/v1", &parameters.finish()),
-            native_contracts_root: native,
+            native_contracts_root: source(reference, NATIVE_MANIFEST)?,
             migration: migration.id()?,
             input_state_schema: 1,
             output_state_schema: 1,
@@ -157,6 +165,9 @@ pub(super) fn source(reference: &DefinitionReference, path: &str) -> Result<[u8;
 
 #[cfg(test)]
 mod tests {
+    use serde_json::Value;
+    use sha2::{Digest, Sha256};
+
     use super::*;
     use crate::protocol::coordinator::consensus_rules;
 
@@ -167,10 +178,17 @@ mod tests {
             "c3cd01a76b03d71f4a3c2c2cfc3322a9e1c6e90f3c886f19b2b5c3bfd6e8c47e",
             &mut chain.0,
         )?;
-        let reference = DefinitionReference::decode(include_bytes!(
-            "../../../../../protocol-bundles/executor-first/definition.bin"
+        let bytes =
+            include_bytes!("../../../../../protocol-bundles/retained/signet-p1/definition.bin");
+        let release: Value = serde_json::from_slice(include_bytes!(
+            "../../../../../protocol-bundles/retained/signet-p1/protocol-release.json"
         ))?;
-        let baseline = Baseline::compose_consensus(chain, &reference, consensus_rules::REFERENCE)?;
+        assert_eq!(
+            release["definition_sha256"],
+            hex::encode(Sha256::digest(bytes))
+        );
+        let reference = DefinitionReference::decode(bytes)?;
+        let baseline = Baseline::from_reference(chain, &reference, consensus_rules::REFERENCE)?;
         assert_eq!(
             hex::encode(baseline.context.protocol.0),
             "127098dd6dfc924b848915ead535e38a765c11dd8b3a5c9c8b4b833a76cd6bbf"
@@ -179,8 +197,12 @@ mod tests {
             hex::encode(baseline.context.era),
             "0bd8b1538d6f044eaa1b31b3dc7155ef2aa0be8a25000ff6f6bf40d1264b3cc4"
         );
-        #[cfg(kontor_managed)]
-        assert_eq!(Baseline::for_node(chain)?, baseline);
+        assert!(
+            Baseline::compose_consensus(chain, &reference, consensus_rules::REFERENCE).is_err()
+        );
+        let live = Baseline::for_node(chain)?;
+        assert!(live.require_context(baseline.context).is_err());
+        assert!(baseline.require_context(live.context).is_err());
         Ok(())
     }
 

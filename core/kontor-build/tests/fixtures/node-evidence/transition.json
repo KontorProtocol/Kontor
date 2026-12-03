@@ -16,7 +16,7 @@
       "bitcoin_height": "1",
       "checkpoint_hash": "ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB",
       "checkpoint_height": "1",
-      "execution_definition": "7c7be7294b3186597fec4bd3f18dbac237d240b4595ce22f1765999ff6922569",
+      "execution_definition": "8557eed5c7b746d70952aa54b9d694fbb70387abde310aef75f4fb106a475f32",
       "lineage": "1111111111111111111111111111111111111111111111111111111111111111",
       "protocol_id": "1111111111111111111111111111111111111111111111111111111111111111",
       "receipt_epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -29,7 +29,7 @@
       "bitcoin_height": "2",
       "checkpoint_hash": "ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB",
       "checkpoint_height": "2",
-      "execution_definition": "7c3b1fe7cb4447e916f9f798615966bc52af40ba1215f5438ad58f848248f174",
+      "execution_definition": "e9d24703e9513579ffc2a912090aea0f583114fa5666a00cddbda38981f9f3db",
       "lineage": "2222222222222222222222222222222222222222222222222222222222222222",
       "protocol_id": "2222222222222222222222222222222222222222222222222222222222222222",
       "receipt_epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -42,7 +42,7 @@
       "bitcoin_height": "1",
       "checkpoint_hash": "ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB",
       "checkpoint_height": "1",
-      "execution_definition": "7c7be7294b3186597fec4bd3f18dbac237d240b4595ce22f1765999ff6922569",
+      "execution_definition": "8557eed5c7b746d70952aa54b9d694fbb70387abde310aef75f4fb106a475f32",
       "lineage": "3333333333333333333333333333333333333333333333333333333333333333",
       "protocol_id": "1111111111111111111111111111111111111111111111111111111111111111",
       "receipt_epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -55,7 +55,7 @@
       "bitcoin_height": "2",
       "checkpoint_hash": "ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB",
       "checkpoint_height": "2",
-      "execution_definition": "7c3b1fe7cb4447e916f9f798615966bc52af40ba1215f5438ad58f848248f174",
+      "execution_definition": "e9d24703e9513579ffc2a912090aea0f583114fa5666a00cddbda38981f9f3db",
       "lineage": "4444444444444444444444444444444444444444444444444444444444444444",
       "protocol_id": "2222222222222222222222222222222222222222222222222222222222222222",
       "receipt_epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -75,10 +75,10 @@
   "native_provenance": {
     "publication": {
       "effective_artifact": {
-        "execution_definition": "7c7be7294b3186597fec4bd3f18dbac237d240b4595ce22f1765999ff6922569",
+        "execution_definition": "8557eed5c7b746d70952aa54b9d694fbb70387abde310aef75f4fb106a475f32",
         "protocol_id": "1111111111111111111111111111111111111111111111111111111111111111",
-        "published_sha256": "c7c36da14b4d62ea3aae246cfb9e129d4cb2cf0244c481e002d206a60e7e8010",
-        "sha256": "c7c36da14b4d62ea3aae246cfb9e129d4cb2cf0244c481e002d206a60e7e8010",
+        "published_sha256": "afe1bb38309c2105503d21a660156b748de0b32865024294184aa2f889ad2b25",
+        "sha256": "afe1bb38309c2105503d21a660156b748de0b32865024294184aa2f889ad2b25",
         "source": "publication"
       },
       "entries": [
@@ -91,10 +91,10 @@
     "unaffected_native_uses_publication": true,
     "upgraded": {
       "effective_artifact": {
-        "execution_definition": "7c3b1fe7cb4447e916f9f798615966bc52af40ba1215f5438ad58f848248f174",
+        "execution_definition": "e9d24703e9513579ffc2a912090aea0f583114fa5666a00cddbda38981f9f3db",
         "protocol_id": "2222222222222222222222222222222222222222222222222222222222222222",
-        "published_sha256": "c7c36da14b4d62ea3aae246cfb9e129d4cb2cf0244c481e002d206a60e7e8010",
-        "sha256": "c7c36da14b4d62ea3aae246cfb9e129d4cb2cf0244c481e002d206a60e7e8010",
+        "published_sha256": "afe1bb38309c2105503d21a660156b748de0b32865024294184aa2f889ad2b25",
+        "sha256": "afe1bb38309c2105503d21a660156b748de0b32865024294184aa2f889ad2b25",
         "source": "publication"
       },
       "entries": [

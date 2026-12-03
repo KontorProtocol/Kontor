@@ -343,7 +343,7 @@ impl FileWorkload {
                     && actual.original_size == descriptor.original_size
                     && actual.filename == descriptor.filename
                     && actual.ledger_index == expected.ledger_index
-                    && !actual.active
+                    && actual.status == api::AgreementStatus::Pending
                     && actual.active_challenge.is_none()
                     && actual.storage_weight == expected.weight
                     && actual.required_collateral == expected.collateral

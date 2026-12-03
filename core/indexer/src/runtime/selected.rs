@@ -1,7 +1,7 @@
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 
 use super::{Runtime, pricing::Pricing};
 use crate::protocol::execution::{ExecutorVersion, SelectionEnvelope};
@@ -149,6 +149,21 @@ impl Runtime {
             self.verify_selection_envelope(&context.selection)?;
         }
         Ok(())
+    }
+
+    pub(super) fn view_block_height(&self) -> Result<u64> {
+        // Public reads reuse a pooled runtime. Its construction height is unrelated
+        // to the database snapshot admitted for this call.
+        if let Some(context) = &self.selected_context
+            && context.selection.3.0 == 0
+        {
+            return context
+                .selection
+                .2
+                .2
+                .context("view snapshot has no Bitcoin height");
+        }
+        Ok(self.storage.height)
     }
 
     pub(super) fn selected_gas_policy(&self) -> SelectedGasPolicy {

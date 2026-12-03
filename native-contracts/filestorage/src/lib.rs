@@ -2,7 +2,7 @@
 contract!(
     name = "filestorage",
     indexed = "
-        agreement-data: active;
+        agreement-data: status;
         challenge-data: status include (agreement-id, block-height, num-challenges, seed, prover-id, deadline-height) when matches!(status, ChallengeStatus::Active);
         challenge-data: due by status sort deadline-height when matches!(status, ChallengeStatus::Active | ChallengeStatus::Expired | ChallengeStatus::Failed | ChallengeStatus::Invalid);
         challenge-data: by-prover-status by prover-id status when matches!(status, ChallengeStatus::Active | ChallengeStatus::Expired | ChallengeStatus::Failed | ChallengeStatus::Invalid);
@@ -37,6 +37,8 @@ import!(
 
 /// Minimum number of storage nodes required for an agreement to be active
 const DEFAULT_MIN_NODES: u64 = 3;
+
+const ACTIVATION_WINDOW_BLOCKS: u64 = 288;
 
 /// Number of blocks a storage node has to respond to a challenge (~2 weeks at 10 min/block)
 const DEFAULT_CHALLENGE_DEADLINE_BLOCKS: u64 = 2016;
@@ -94,7 +96,7 @@ const SETTLEMENT_WORK_LIMIT: usize = 32;
 // zero cost (the index path const-folds out). One `Map` type, no separate
 // `IndexedMap`. The bookkeeping lives in stdlib (audited once), not hand-rolled here.
 //
-//   agreements            indexed by `active` → active(true).keys()
+//   agreements            indexed by status → status(AgreementStatus::Active).keys()
 //   challenges            indexed by `status` → status(ChallengeStatus::Active).keys()
 //   challenges            `due`: by `status`, sorted by `deadline_height`
 //                                → due(Active).range(..=height).keys() (ordered, early-break)
@@ -243,12 +245,12 @@ struct ProtocolState {
     pub last_reward_height: Option<u64>,
     pub reward_reweight: Option<RewardReweight>,
     pub reward_reweight_deltas: Map<u64, Integer>,
-    /// Dense, append-only array of ACTIVE agreements' ids (position 0..len). An
+    /// Dense, append-only array of activated agreements' ids (position 0..len). An
     /// agreement is pushed here exactly when it activates (reaches `min_nodes`);
-    /// `active` is monotonic (never turned off) and agreements never terminate, so
+    /// activation is permanent, so
     /// this only grows — no holes, no removal. It exists for one reason: challenge
     /// selection needs uniform-random ORDINAL access ("the i-th active agreement"),
-    /// which the key-ordered `active` index can't answer sublinearly (you'd walk the
+    /// which the key-ordered status index can't answer sublinearly (you'd walk the
     /// bucket, O(n)). `active_ids.get(i)` is O(1), so generate_challenges samples in
     /// O(challenges-this-block) instead of materializing the whole eligible set.
     /// Eligibility (not currently challenged) is applied by rejection at sample time.
@@ -295,7 +297,7 @@ struct ProtocolState {
     pub next_ledger_index: u64,
 }
 
-// `agreement-data`/`challenge-data` are indexed (agreement by `active`; challenge
+// `agreement-data`/`challenge-data` are indexed (agreement by `status`; challenge
 // by `status` and by the sorted `due` index) via the `indexed = "..."` arg on
 // `contract!`, which injects the struct-level `#[index(...)]` declarations onto the
 // WIT records (wit-bindgen's `additional_type_attributes`). The index machinery itself is folded into
@@ -310,6 +312,17 @@ struct ProtocolState {
 // ─────────────────────────────────────────────────────────────────
 // Contract Implementation
 // ─────────────────────────────────────────────────────────────────
+
+impl AgreementStatus {
+    // An inactive file expires at its own deadline even if no transaction touches it.
+    fn at_height(self, expires_at: u64, height: u64) -> Self {
+        if self == Self::Pending && height >= expires_at {
+            Self::Expired
+        } else {
+            self
+        }
+    }
+}
 
 /// The caller's `u64` signer_id, which is the storage-node identity. Members
 /// must be registered signers (a failed challenge has to resolve to a slashable
@@ -414,9 +427,14 @@ impl Guest for Filestorage {
         let (storage_weight, required_collateral) = compute_collateral(
             descriptor.padded_len,
             ledger_index,
-            model.agreements().active(true).len(),
+            model.agreements().status(AgreementStatus::Active).len(),
             model.total_storage_weight(),
         )?;
+
+        let created_height = ctx.block_height();
+        let expires_at = created_height
+            .checked_add(ACTIVATION_WINDOW_BLOCKS)
+            .ok_or_else(|| Error::Message("activation deadline exceeds height range".into()))?;
 
         // Validation passed — claim the slot by advancing the append-only counter.
         model.set_next_ledger_index(ledger_index + 1);
@@ -433,16 +451,14 @@ impl Guest for Filestorage {
             original_size: descriptor.original_size,
             filename: descriptor.filename.clone(),
             ledger_index,
-            active: false,
+            created_height,
+            expires_at,
+            status: AgreementStatus::Pending,
             active_challenge: None,
             storage_weight,
             required_collateral,
         };
 
-        // Store the agreement, `active: false`, so it lands in the `active/false`
-        // index bucket; the framework bucket counts are the agreement total, so
-        // there's no separate counter to bump. Memberships are flat rows in their
-        // own map, written by `join` — nothing to initialize here.
         model.agreements().set(&agreement_id, agreement);
 
         // Queue this file for the per-block frontier fold; `record_block_root` drains
@@ -459,25 +475,24 @@ impl Guest for Filestorage {
     }
 
     fn get_agreement(ctx: &ViewContext, agreement_id: String) -> Option<AgreementData> {
-        ctx.model()
-            .agreements()
-            .get(&agreement_id)
-            .map(|a| a.load())
+        ctx.model().agreements().get(&agreement_id).map(|a| {
+            let mut agreement = a.load();
+            agreement.status = agreement
+                .status
+                .at_height(agreement.expires_at, ctx.block_height());
+            agreement
+        })
     }
 
     fn agreement_count(ctx: &ViewContext) -> u64 {
-        // Every agreement is in exactly one `active` bucket (`true` once enough
-        // nodes join, `false` before that), and agreements are never removed —
-        // so the total is the sum of the two framework-maintained bucket counts.
-        let agreements = ctx.model().agreements();
-        agreements.active(true).len() + agreements.active(false).len()
+        ctx.model().next_ledger_index()
     }
 
     fn get_all_active_agreements(ctx: &ViewContext) -> Vec<AgreementData> {
         let model = ctx.model();
         model
             .agreements()
-            .active(true)
+            .status(AgreementStatus::Active)
             .keys()
             .filter_map(|agreement_id: String| {
                 model.agreements().get(&agreement_id).map(|a| a.load())
@@ -512,6 +527,13 @@ impl Guest for Filestorage {
                 "agreement not found: {}",
                 agreement_id
             )))?;
+        let status = agreement
+            .status()
+            .load()
+            .at_height(agreement.expires_at(), ctx.block_height());
+        if status == AgreementStatus::Expired {
+            return Err(Error::Message("agreement activation window expired".into()));
+        }
         // Membership is a single flat entry keyed by `(agreement_id, node_id)` — a
         // missing entry just means "never joined".
         let membership_key = (agreement_id.clone(), node_id);
@@ -560,7 +582,7 @@ impl Guest for Filestorage {
                 "insufficient unreserved collateral".to_string(),
             ));
         }
-        let activated = !agreement.active()
+        let activated = status == AgreementStatus::Pending
             && model
                 .memberships()
                 .by_agreement_active(agreement_id.clone(), true)
@@ -589,9 +611,9 @@ impl Guest for Filestorage {
         );
 
         if activated {
-            // In-place set: the `active` index is maintained automatically
+            // In-place set: the status index is maintained automatically
             // because `agreements().get()` binds the value model to the index.
-            agreement.set_active(true);
+            agreement.set_status(AgreementStatus::Active);
             model.set_total_storage_weight(next_weight);
             // Append to the dense active array (activation is one-way, so this is the
             // only place it grows). Gives generate_challenges O(1) ordinal access.
@@ -618,7 +640,7 @@ impl Guest for Filestorage {
         let node_id = require_signer_id(&ctx.signer())?;
 
         // Validate agreement exists
-        let _agreement = model
+        let agreement = model
             .agreements()
             .get(&agreement_id)
             .ok_or(Error::Message(format!(
@@ -640,6 +662,17 @@ impl Guest for Filestorage {
                 "node {} not in agreement {}",
                 node_id, agreement_id
             )));
+        }
+
+        if agreement
+            .status()
+            .load()
+            .at_height(agreement.expires_at(), ctx.block_height())
+            == AgreementStatus::Pending
+        {
+            return Err(Error::Message(
+                "pending agreement holds membership until expiry".into(),
+            ));
         }
 
         // TODO: the storage protocol spec does not allow
@@ -1147,7 +1180,7 @@ impl Guest for Filestorage {
                 agreement_id
             )))?;
 
-        if !agreement.active() {
+        if agreement.status().load() != AgreementStatus::Active {
             return Err(Error::Message(format!(
                 "Agreement {} is not active",
                 agreement_id

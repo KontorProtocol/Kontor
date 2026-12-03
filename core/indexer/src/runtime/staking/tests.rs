@@ -502,6 +502,11 @@ async fn storage_bond_survives_entering_and_leaving_validation() -> Result<()> {
     )
     .await??
     .agreement_id;
+    for _ in 0..2 {
+        let peer = funded_signer(&mut runtime).await?;
+        api::add_stake(&mut runtime, &peer, Decimal::from("1")).await??;
+        filestorage::join_agreement(&mut runtime, &peer, &agreement).await??;
+    }
     let node = filestorage::join_agreement(&mut runtime, &signer, &agreement)
         .await??
         .node_id;
@@ -514,7 +519,10 @@ async fn storage_bond_survives_entering_and_leaving_validation() -> Result<()> {
     let joined =
         api::register_validator(&mut runtime, &signer, vec![1; 32], Decimal::default()).await??;
     assert_eq!(joined.stake, Decimal::from("100"));
-    assert_eq!(escrow(&mut runtime).await?, joined.stake);
+    assert_eq!(
+        escrow(&mut runtime).await?,
+        joined.stake + Decimal::from("2")
+    );
     assert!(api::begin_unstake(&mut runtime, &signer).await?.is_err());
     advance(&mut runtime, joined.activation_height).await?;
     assert_eq!(api::get_active_count(&mut runtime).await?, 1);
@@ -564,7 +572,7 @@ async fn storage_bond_survives_entering_and_leaving_validation() -> Result<()> {
     let canceled = api::leave_validation(&mut runtime, &signer).await??;
     assert_eq!(canceled.status, ValidatorStatus::Inactive);
     assert_eq!(canceled.stake, bond.stake);
-    assert_eq!(escrow(&mut runtime).await?, bond.stake);
+    assert_eq!(escrow(&mut runtime).await?, bond.stake + Decimal::from("2"));
     assert!(filestorage::has_storage_obligations(&mut runtime, node).await?);
     Ok(())
 }
