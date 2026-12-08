@@ -38,7 +38,7 @@ malachitebft-proto = { package = "arc-malachitebft-proto", git = "https://github
 malachitebft-sync = { package = "arc-malachitebft-sync", git = "https://github.com/KontorProtocol/malachite", rev = "9733a8ccbacf0c6bdf16dbb0111cbd34a59aa7a4", version = "=0.9.0-kontor.1" }
 
 [dev-dependencies]
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 
 [build-dependencies]
 prost-build = "=0.13.5"

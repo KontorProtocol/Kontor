@@ -19,7 +19,7 @@ malachite = { package = "arc-malachitebft-app-channel", git = "https://github.co
 malachite-test = { package = "arc-malachitebft-test", git = "https://github.com/KontorProtocol/malachite", rev = "9733a8ccbacf0c6bdf16dbb0111cbd34a59aa7a4", version = "=0.9.0-kontor.1" }
 itoa = "=1.0.14"
 tokio = { version = "=1.53.3", features = ["rt", "time", "sync", "net"] }
-serde_json = { version = "=1.0.149", features = [] }
+serde_json = { version = "=1.0.157", features = [] }
 blst = "=0.3.17"
 ring = "=0.17.14"
 secp256k1 = { version = "=0.29.1", features = ["recovery"] }

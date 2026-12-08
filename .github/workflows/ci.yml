@@ -108,9 +108,9 @@ jobs:
         run: |
           cargo audit
           # These two checksum-pinned historical fixtures are never selected for current builds.
-          # Current graphs must pass the url and snow advisories.
-          cargo audit --file ../protocol-bundles/first/Cargo.lock --ignore RUSTSEC-2026-0592 --ignore RUSTSEC-2026-0626
-          cargo audit --file ../protocol-bundles/second/Cargo.lock --ignore RUSTSEC-2026-0592 --ignore RUSTSEC-2026-0626
+          # Current graphs must pass the url, snow, and serde_json advisories.
+          cargo audit --file ../protocol-bundles/first/Cargo.lock --ignore RUSTSEC-2026-0592 --ignore RUSTSEC-2026-0626 --ignore RUSTSEC-2026-0649 --ignore RUSTSEC-2026-0650
+          cargo audit --file ../protocol-bundles/second/Cargo.lock --ignore RUSTSEC-2026-0592 --ignore RUSTSEC-2026-0626 --ignore RUSTSEC-2026-0649 --ignore RUSTSEC-2026-0650
           cargo audit --file ../protocol-bundles/pulley-first/Cargo.lock
           cargo audit --file ../protocol-bundles/pulley-second/Cargo.lock
           cargo audit --file ../protocol-bundles/executor-first/Cargo.lock
