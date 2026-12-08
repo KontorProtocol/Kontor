@@ -26,7 +26,7 @@ wasmparser = { version = "=0.262.0", default-features = false, features = ["std"
 tracing = { version = "=0.1.44" }
 bon = { version = "=3.10.3", default-features = false, features = ["alloc"] }
 serde = { version = "=1.0.229", default-features = false, features = ["alloc", "derive"] }
-serde_json = { version = "=1.0.154", default-features = false, features = ["alloc"] }
+serde_json = { version = "=1.0.157", default-features = false, features = ["alloc"] }
 serde_with = { version = "=3.25.0", default-features = false, features = ["alloc", "macros"] }
 indexmap = { version = "=2.14.2", features = ["serde"] }
 bitcoin = { version = "=0.32.102", default-features = false, features = ["std", "secp-recovery", "serde", "rand", "rand-std"] }

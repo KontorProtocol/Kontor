@@ -15,7 +15,7 @@ too_many_arguments = "allow"
 anyhow = { version = "=1.0.104", default-features = false, features = ["std"] }
 clap = { version = "=4.6.9", features = ["derive"] }
 serde = { version = "=1.0.229", default-features = false, features = ["alloc", "derive"] }
-serde_json = { version = "=1.0.154", default-features = false, features = ["alloc", "std"] }
+serde_json = { version = "=1.0.157", default-features = false, features = ["alloc", "std"] }
 sha2 = "=0.11.1"
 hex = "=0.4.3"
 toml = { version = "=0.8.23", default-features = false, features = ["parse"] }

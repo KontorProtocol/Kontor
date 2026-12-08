@@ -515,7 +515,7 @@ impl Guest for Filestorage {
         // challenge's `prover_id` resolve to a slashable stake.
         let node_id = require_signer_id(&ctx.signer())?;
 
-        if model.bond_cleanup_pending().get(&node_id).unwrap_or(false) {
+        if !bond_eligible(&model, node_id) {
             return Err(Error::Message("bond cleanup pending".to_string()));
         }
 
@@ -583,11 +583,12 @@ impl Guest for Filestorage {
             ));
         }
         let activated = status == AgreementStatus::Pending
-            && model
-                .memberships()
-                .by_agreement_active(agreement_id.clone(), true)
-                .len()
-                >= model.min_nodes().saturating_sub(1);
+            && sufficient_replicas(
+                &model,
+                &agreement_id,
+                None,
+                model.min_nodes().saturating_sub(1),
+            );
         let next_weight = if activated {
             model
                 .total_storage_weight()
@@ -664,20 +665,34 @@ impl Guest for Filestorage {
             )));
         }
 
-        if agreement
+        match agreement
             .status()
             .load()
             .at_height(agreement.expires_at(), ctx.block_height())
-            == AgreementStatus::Pending
         {
-            return Err(Error::Message(
-                "pending agreement holds membership until expiry".into(),
-            ));
+            AgreementStatus::Pending => {
+                return Err(Error::Message(
+                    "pending agreement holds membership until expiry".into(),
+                ));
+            }
+            AgreementStatus::Active if !bond_eligible(&model, node_id) => {
+                // Forced cleanup owns this departure and its reward reweighting.
+                return Err(Error::Message("bond cleanup pending".into()));
+            }
+            AgreementStatus::Active
+                if !sufficient_replicas(
+                    &model,
+                    &agreement_id,
+                    Some(node_id),
+                    model.min_nodes(),
+                ) =>
+            {
+                return Err(Error::Message(
+                    "departure would violate minimum replication".into(),
+                ));
+            }
+            _ => {}
         }
-
-        // TODO: the storage protocol spec does not allow
-        // voluntary departure when the agreement would be at/below the minimum replication
-        // threshold (|N_f| <= n_min). We do not enforce that rule yet.
 
         // Mark node as inactive in place (kept as a row; the framework moves it to
         // the `(agreement, false)` bucket, out of the live-member scan, and
@@ -1075,12 +1090,12 @@ impl Guest for Filestorage {
             // Live members of this agreement — an indexed prefix scan of the
             // `(agreement, true)` bucket, recovering each node_id from the compound
             // key's second half.
-            let active_nodes: Vec<u64> = model
+            let active_nodes: Vec<_> = model
                 .memberships()
                 .by_agreement_active(agreement_id.clone(), true)
                 .keys()
-                .map(|key: (String, u64)| key.1)
-                .filter(|node_id| !model.bond_cleanup_pending().get(node_id).unwrap_or(false))
+                .map(|(_, node_id)| node_id)
+                .filter(|id| bond_eligible(&model, *id))
                 .collect();
 
             if active_nodes.is_empty() {
@@ -1522,6 +1537,35 @@ fn compute_collateral(
         ));
     }
     Ok((weight, required))
+}
+
+fn bond_eligible(model: &ProtocolStateWriteModel<context::ProcStorage>, node_id: u64) -> bool {
+    !model.bond_cleanup_pending().get(&node_id).unwrap_or(false)
+}
+
+fn sufficient_replicas(
+    model: &ProtocolStateWriteModel<context::ProcStorage>,
+    agreement_id: &str,
+    departing: Option<u64>,
+    required: u64,
+) -> bool {
+    if required == 0 {
+        return true;
+    }
+    let mut count = 0u64;
+    for (_, id) in model
+        .memberships()
+        .by_agreement_active(agreement_id.to_string(), true)
+        .keys()
+    {
+        if Some(id) != departing && bond_eligible(model, id) {
+            count += 1;
+            if count == required {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn release_unused_reservation(

@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "definition": "legacy-p1-native-genesis",
-  "source_commit": "396246fca3db0fc032a8c5d847f370fbffdf235f",
+  "source_commit": "e80138111185ab3d057c2529ca10e4248d8fc44f",
   "contracts": [
     {
       "id": 1,
       "name": "token",
-      "sha256": "afe1bb38309c2105503d21a660156b748de0b32865024294184aa2f889ad2b25",
+      "sha256": "277fa3d24b4fcac4f38c45edd924708af4e2e04ea912f37cfb125b363517c1b1",
       "privileged": true,
       "deposit_exempt": true,
       "unrecorded_results": [
@@ -18,7 +18,7 @@
     {
       "id": 2,
       "name": "filestorage",
-      "sha256": "b851663246cdb7fb0ecc13096e4ba2a613b1caaf3f3ffc80df000dfc1a13a9e2",
+      "sha256": "94b6cfc6b831789f4215f11d8f47ac3a38a8554edf766f77dd14edbc584cf0c1",
       "privileged": true,
       "deposit_exempt": false,
       "unrecorded_results": [],
@@ -27,7 +27,7 @@
     {
       "id": 3,
       "name": "staking",
-      "sha256": "20d71e174b97417caec0149ed50344dbc2b4d1fbec5272d2219722965f508ddb",
+      "sha256": "b5a5d6347f0b91fb295f25ee8af495f11b4c1260f17bedd9f3afd2de9552243a",
       "privileged": true,
       "deposit_exempt": false,
       "unrecorded_results": [],
@@ -36,7 +36,7 @@
     {
       "id": 4,
       "name": "system",
-      "sha256": "c96f9f6d42feb12e1eab07b8c636b382bd0a298caf2fe41a9000a88af0672e65",
+      "sha256": "a6f432479a352ad6f7cc8a1609301306bf53b829cff062e82edaf55b898090bc",
       "privileged": true,
       "deposit_exempt": false,
       "unrecorded_results": [],
@@ -55,8 +55,8 @@
   "files": {
     "build.json": "381101290c0c1ca96b0feb6cda509290cb9e7ea685aa39e53a0e1feed04cbf3b",
     "toolchain.json": "5d67fd8467494beb1f27d8d016a64a33352a4ce78497e4ad96d8af6f9069a15d",
-    "provenance.json": "ad3f081743f08efb9664d30aca9bf7de5101b3e2f53f842b69b7b5d5359197b5",
-    "provenance.bin": "0e41794e776ebbc7c33da9695816865c37cdbbea8a7f863316b25555f7043f4f"
+    "provenance.json": "55c0c83d49d82ec79c524dfaabfff5f582ce244c04a5f949b6c2ae61810af55b",
+    "provenance.bin": "9756008362a02d4476b1ba8e0211a5a21a1fc9680ee1616eb7299ebe634b861f"
   },
   "core_signer_id": 1
 }
