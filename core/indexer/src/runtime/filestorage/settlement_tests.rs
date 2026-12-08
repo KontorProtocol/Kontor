@@ -468,7 +468,8 @@ async fn exhaustion_cleanup_is_bounded_blocks_reentry_and_writes_off_old_obligat
     );
     let replacement = StorageFixture::new(&mut runtime, 0, &[random_x_only_pubkey()]).await?;
     let replacement = &replacement.hosts[0].1;
-    staking::add_stake(&mut runtime, replacement, Decimal::from("10")).await??;
+    let replacement_bond = add_decimal(required, fixture.requirements[39])?;
+    staking::add_stake(&mut runtime, replacement, replacement_bond).await??;
     assert!(
         api::join_agreement(&mut runtime, replacement, &pending)
             .await??
