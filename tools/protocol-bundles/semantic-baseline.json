@@ -1,9 +1,9 @@
 {
-  "capture_source": "bd393828941202e446bc974f568796c740c7dbaf",
+  "capture_source": "b95382014d6e75939d107970b59b901ce72a6476",
   "inputs": {
-    "counter_sha256": "ab48ace913d14dfd93ea944c415266f1c16f402f46f9c0b81c5c1520a6298656",
+    "counter_sha256": "33f51f3cd114284ca09df1b291e85234cb0d96c67adb19b2bffaae4cd56c7202",
     "proxy_sha256": "4dd9351b68952248258a531f1f67b04ae306a489815291c143246efb6238afdb",
-    "raw_sha256": "9f14a9f98e35b994721971d3c289cbc63b52a7ff89e5c043575525c87cd1f5c2"
+    "raw_sha256": "83766402ae7f4afef74b616ef449bbc2cebbb5dbc5e81db4c2e442eaf953e7e2"
   },
   "observations": {
     "active_set": {
@@ -36,7 +36,7 @@
       ],
       "contract_provenance": [
         5,
-        "0b2394078f47b978b39d571b305561c679e6a5afc6e0b009a1aec0982aae669b"
+        "b0fd2ad1d4095698661df0f79c3470c3828d815f6b1da725d29d3c028b99250b"
       ],
       "contract_results": [
         8,
@@ -48,7 +48,7 @@
       ],
       "contracts": [
         5,
-        "4244e3a930807d15835427a02f2ee88e623c43c190e8864394640c365ab0de18"
+        "f3b8be1bc5090f5fd269b700e7019bd09018800cf0c78edaaa266df5e4fae22e"
       ],
       "current_contract_state": [
         42,
@@ -82,7 +82,7 @@
     "lifecycle": {
       "block_execution_usage": [
         1,
-        "e39e4f068686b03ba75a600ad3e899718ecb91e397a998eb208414954d1b1d89"
+        "65073c58a81cea6398f340f8823113c0af7c442c21a38bdeb3530b28eb4e8b86"
       ],
       "blocks": [
         3,
@@ -94,7 +94,7 @@
       ],
       "contract_provenance": [
         5,
-        "0b2394078f47b978b39d571b305561c679e6a5afc6e0b009a1aec0982aae669b"
+        "b0fd2ad1d4095698661df0f79c3470c3828d815f6b1da725d29d3c028b99250b"
       ],
       "contract_results": [
         18,
@@ -106,7 +106,7 @@
       ],
       "contracts": [
         5,
-        "4244e3a930807d15835427a02f2ee88e623c43c190e8864394640c365ab0de18"
+        "f3b8be1bc5090f5fd269b700e7019bd09018800cf0c78edaaa266df5e4fae22e"
       ],
       "current_contract_state": [
         43,
@@ -174,7 +174,7 @@
       "state": {
         "block_execution_usage": [
           1,
-          "e39e4f068686b03ba75a600ad3e899718ecb91e397a998eb208414954d1b1d89"
+          "65073c58a81cea6398f340f8823113c0af7c442c21a38bdeb3530b28eb4e8b86"
         ],
         "blocks": [
           4,
@@ -186,7 +186,7 @@
         ],
         "contract_provenance": [
           7,
-          "1ff2090a5b21d17deb0280873c0844c8e5a0aa4c6f18a51cfc1814842ae4cb5b"
+          "a351d6e03e9a095514d786099ea7c10d5c70a20619ebf435d53c914aa2de2793"
         ],
         "contract_results": [
           28,
@@ -198,7 +198,7 @@
         ],
         "contracts": [
           7,
-          "dbecac3dde1ddab04d6585898eee363ba8df6ae5bcf19085df3ab3f1fc41eab8"
+          "91a9b72fbe80cc03da0221ad431352140557ba14a73646a06e272550e557094f"
         ],
         "current_contract_state": [
           53,
@@ -237,25 +237,25 @@
     }
   },
   "provenance": {
-    "binary_sha256": "a38bc5622e7fa186fe85cb5eba10cf78a5fde00803653ec75405cfa05881e0a8",
+    "binary_sha256": "b8e00ed5d71d99606443d9c53aed86ef28f65b0adbe482f18688976d76b604ea",
     "cases": 25,
     "command": "./tools/kontor qualify-node --output /home/wilfred/Documents/Kontor/.build-cache/local-shared/slot-1/protocol --profile release --offline --link-set managed-node (qualify-executors capture)",
     "compiler": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: aarch64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5\n",
-    "core_lock_sha256": "21c159853874c18991365ee5653251672f0d9229bf7720dff4b34cb4c5785290",
+    "core_lock_sha256": "e5a21c54ed635840fbc0da96c5bbfbd5592138d565d14cca63c840eb62b3447c",
     "fixture_sources": {
       "core/indexer/src/protocol_qualification/fixture.rs": "0fa00789954d8c7eceaffbb3fee1d82814f1f8d3002405794685e5e7a064e824"
     },
     "link_set": "managed-node",
-    "log_sha256": "5ceb974aba7ab22238b9b99176ae836cedb2cf35fa512001f3c8dbc98a20ac1e",
+    "log_sha256": "8b0ea567f8bf61267ff4ff9f7dc6e92a880447bff3bf183ded1ffe928c18f9bd",
     "network": "local loopback available; no external service",
-    "node_build_report_sha256": "e5bde64db427ca60b7034ed160db6e217c1f1a1d4e633aa9a5ff28a634f45be0",
-    "node_lock_sha256": "b3aaa0c5495d7a79abb9802a2d97bb65ef9c648ba69a52e1a3c599317cc987bb",
-    "node_source_inputs_sha256": "de8c22d59471d3054693d17da38481d87f045de220219b267e4fc9941d7dfcad",
+    "node_build_report_sha256": "2700c1b8e07f623f91e7e710725833890be86cee16da868485fce9123a590971",
+    "node_lock_sha256": "0c4f5e1085ef55dd1912b692078213b9a728ffb661b425114794c8ef43b51870",
+    "node_source_inputs_sha256": "7a32f43603776073ee6cf668c29ea8c49c4b6ac9c219f436bc79b3ff614db9da",
     "profile": "release",
-    "stderr_sha256": "b85ea9c55cf902f5b1f072efea6219d9b539fb24a6cec12d41d811ff048cac9e",
-    "stdout_sha256": "5ceb974aba7ab22238b9b99176ae836cedb2cf35fa512001f3c8dbc98a20ac1e",
+    "stderr_sha256": "592cf7ae171a0f82d4cbe55673846f72f4f50e76f24716f47413361c06b7f657",
+    "stdout_sha256": "8b0ea567f8bf61267ff4ff9f7dc6e92a880447bff3bf183ded1ffe928c18f9bd",
     "target": "aarch64-unknown-linux-gnu",
-    "tmpdir": "/tmp/kontor-membership-evidence/tmp",
+    "tmpdir": "/home/wilfred/Documents/Kontor/membership-serde-evidence/tmp",
     "working_directory": "/home/wilfred/Documents/Kontor/storage-eligible-hosts"
   },
   "schema": 2
