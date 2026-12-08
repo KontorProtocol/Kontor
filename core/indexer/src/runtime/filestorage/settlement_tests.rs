@@ -19,7 +19,7 @@ use crate::test_utils::{
     por_single_file_proof_bytes, test_runtime, valid_seed_field,
 };
 
-pub(super) const SETTLEMENT_BATCH: usize = 64;
+pub(crate) const SETTLEMENT_BATCH: usize = 64;
 
 pub(crate) async fn at_height(runtime: &mut Runtime, height: u64) -> Result<()> {
     insert_block(
@@ -528,7 +528,7 @@ async fn exhaustion_cleanup_is_bounded_blocks_reentry_and_writes_off_old_obligat
     }
     fixture.join(&mut runtime, bond).await?;
     let mut challenges = Vec::new();
-    for file in last_file - 3..last_file {
+    for file in 0..3 {
         challenges.push(fixture.challenge(&mut runtime, file, 0).await?);
     }
     let future = fixture.challenge(&mut runtime, 3, 2000).await?;

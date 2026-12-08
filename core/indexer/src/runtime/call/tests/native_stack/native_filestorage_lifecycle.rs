@@ -10,7 +10,7 @@ use serde_json::{Value as JsonValue, json};
 use super::sweep::persistent_digest;
 use crate::runtime::filestorage::address as filestorage_address;
 use crate::runtime::filestorage::api::{self as storage_api, ChallengeStatus};
-use crate::runtime::filestorage::settlement_tests::{StorageFixture, at_height};
+use crate::runtime::filestorage::settlement_tests::{SETTLEMENT_BATCH, StorageFixture, at_height};
 use crate::runtime::invocation::{InvocationBudget, ResourceProbePhase, ResourceTeardownRecorder};
 use crate::runtime::numerics::{add_decimal, mul_decimal, sub_decimal};
 use crate::runtime::resource_diagnostics;
@@ -24,7 +24,6 @@ use crate::test_utils::test_runtime_with_engine;
 const CASE_ID: &str = "native_filestorage_lifecycle";
 const SAMPLES: [&str; 3] = ["expiry", "penalty", "cleanup"];
 const DUE_HEIGHT: u64 = 2016;
-const WORK_LIMIT: u64 = 32;
 
 fn host_keys() -> Result<Vec<String>> {
     let secp = Secp256k1::new();
@@ -152,7 +151,7 @@ pub(super) async fn run(configuration: &str, process_role: &str) -> Result<JsonV
     for sample in SAMPLES {
         resource_diagnostics::record("fixture_preparation_entry");
         let (mut runtime, _dir, _name) = test_runtime_with_engine(engine.clone()).await?;
-        let file_count = if sample == "cleanup" { 40 } else { 32 };
+        let file_count = SETTLEMENT_BATCH + if sample == "cleanup" { 8 } else { 0 };
         let fixture = StorageFixture::new(&mut runtime, file_count, &keys).await?;
         let mut collateral = Decimal::default();
         for requirement in &fixture.requirements {
@@ -164,7 +163,11 @@ pub(super) async fn run(configuration: &str, process_role: &str) -> Result<JsonV
             Decimal::from("9000")
         };
         fixture.join(&mut runtime, first_bond).await?;
-        let challenge_count = if sample == "cleanup" { 3 } else { 32 };
+        let challenge_count = if sample == "cleanup" {
+            3
+        } else {
+            SETTLEMENT_BATCH
+        };
         let mut challenge_ids = Vec::with_capacity(challenge_count);
         for file in 0..challenge_count {
             challenge_ids.push(fixture.challenge(&mut runtime, file, 0).await?);
@@ -180,7 +183,7 @@ pub(super) async fn run(configuration: &str, process_role: &str) -> Result<JsonV
         if sample == "cleanup" {
             ensure!(
                 storage_api::settle_expired_challenges(&mut runtime, &core).await??
-                    == 3 + WORK_LIMIT,
+                    == 3 + SETTLEMENT_BATCH as u64,
                 "filestorage cleanup setup budget changed"
             );
             ensure!(
@@ -295,7 +298,11 @@ pub(super) async fn run(configuration: &str, process_role: &str) -> Result<JsonV
             let measured_receipts = new_receipts(&conn, receipt_before_id).await?;
             let state_after_sha256 = persistent_digest(&conn).await?;
             resource_diagnostics::record("postcall_observation_exit");
-            let expected_processed = if sample == "cleanup" { 9 } else { WORK_LIMIT };
+            let expected_processed = if sample == "cleanup" {
+                9
+            } else {
+                SETTLEMENT_BATCH as u64
+            };
             let expected_stake = if sample == "penalty" {
                 sub_decimal(stake_before, penalty_total)?
             } else {

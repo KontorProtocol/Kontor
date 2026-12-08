@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "definition": "legacy-p1-native-genesis",
-  "source_commit": "0075875a3b69cc6cf97dd8b78651ea0c1cc0623e",
+  "source_commit": "ada7f8c0c695b38572ea05cbea7e0430bd59b674",
   "contracts": [
     {
       "id": 1,
@@ -18,7 +18,7 @@
     {
       "id": 2,
       "name": "filestorage",
-      "sha256": "6babb6f76f6a704b8f6a0ee3b72e5cc36449df067c26298aa7bb93add4525e81",
+      "sha256": "04386ae913f8ea04e17f9ef2ab7810cf2760ac74570a1899a30d0c771fa27195",
       "privileged": true,
       "deposit_exempt": false,
       "unrecorded_results": [],
@@ -55,8 +55,8 @@
   "files": {
     "build.json": "381101290c0c1ca96b0feb6cda509290cb9e7ea685aa39e53a0e1feed04cbf3b",
     "toolchain.json": "5d67fd8467494beb1f27d8d016a64a33352a4ce78497e4ad96d8af6f9069a15d",
-    "provenance.json": "f768dcf4d201798eb97c8e192e0f5611194ae930d0c2bf8a7b0107a96e063d18",
-    "provenance.bin": "755577844f4bafe1946089e3504664c42bc066a08995fffc1bbc3046c895f3b4"
+    "provenance.json": "01fdf5bd9208191638d1890a212d8ea81dfaaf1763789ab3e5c0543fabf3a53d",
+    "provenance.bin": "e3ce3d9af28c0be37c68d87947e4bdbf259540e990fc33cfe13b1eb1e53562fb"
   },
   "core_signer_id": 1
 }
