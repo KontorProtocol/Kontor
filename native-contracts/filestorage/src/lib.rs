@@ -515,7 +515,7 @@ impl Guest for Filestorage {
         // challenge's `prover_id` resolve to a slashable stake.
         let node_id = require_signer_id(&ctx.signer())?;
 
-        if model.bond_cleanup_pending().get(&node_id).unwrap_or(false) {
+        if !bond_eligible(&model, node_id) {
             return Err(Error::Message("bond cleanup pending".to_string()));
         }
 
@@ -674,6 +674,10 @@ impl Guest for Filestorage {
                 return Err(Error::Message(
                     "pending agreement holds membership until expiry".into(),
                 ));
+            }
+            AgreementStatus::Active if !bond_eligible(&model, node_id) => {
+                // Forced cleanup owns this departure and its reward reweighting.
+                return Err(Error::Message("bond cleanup pending".into()));
             }
             AgreementStatus::Active
                 if !sufficient_replicas(
@@ -1545,16 +1549,23 @@ fn sufficient_replicas(
     departing: Option<u64>,
     required: u64,
 ) -> bool {
-    let required = usize::try_from(required).expect("configured minimum fits usize");
-    model
+    if required == 0 {
+        return true;
+    }
+    let mut count = 0u64;
+    for (_, id) in model
         .memberships()
         .by_agreement_active(agreement_id.to_string(), true)
         .keys()
-        .map(|(_, node_id)| node_id)
-        .filter(|id| Some(*id) != departing && bond_eligible(model, *id))
-        .take(required)
-        .count()
-        == required
+    {
+        if Some(id) != departing && bond_eligible(model, id) {
+            count += 1;
+            if count == required {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn release_unused_reservation(

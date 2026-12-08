@@ -447,6 +447,10 @@ async fn exhaustion_cleanup_is_bounded_blocks_reentry_and_writes_off_old_obligat
     );
 
     assert!(api::is_node_in_agreement(&mut runtime, &fixture.agreements[39], *id).await?);
+    assert_eq!(
+        api::leave_agreement(&mut runtime, signer, &fixture.agreements[39]).await?,
+        Err(Error::Message("bond cleanup pending".into()))
+    );
     let other = api::create_challenge_for_agreement(
         &mut runtime,
         &fixture.hosts[1].1,
