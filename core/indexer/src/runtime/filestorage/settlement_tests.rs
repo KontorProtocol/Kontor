@@ -528,10 +528,11 @@ async fn exhaustion_cleanup_is_bounded_blocks_reentry_and_writes_off_old_obligat
     }
     fixture.join(&mut runtime, bond).await?;
     let mut challenges = Vec::new();
-    for file in 0..3 {
+    let missed_files = 8;
+    for file in 0..missed_files {
         challenges.push(fixture.challenge(&mut runtime, file, 0).await?);
     }
-    let future = fixture.challenge(&mut runtime, 3, 2000).await?;
+    let future = fixture.challenge(&mut runtime, missed_files, 2000).await?;
     let (id, signer) = &fixture.hosts[0];
     let core = Signer::Core(Box::new(Signer::Nobody));
     at_height(&mut runtime, 2016).await?;

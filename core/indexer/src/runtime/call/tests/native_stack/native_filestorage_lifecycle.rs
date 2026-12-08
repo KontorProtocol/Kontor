@@ -164,7 +164,7 @@ pub(super) async fn run(configuration: &str, process_role: &str) -> Result<JsonV
         };
         fixture.join(&mut runtime, first_bond).await?;
         let challenge_count = if sample == "cleanup" {
-            3
+            8
         } else {
             SETTLEMENT_BATCH
         };
@@ -183,7 +183,7 @@ pub(super) async fn run(configuration: &str, process_role: &str) -> Result<JsonV
         if sample == "cleanup" {
             ensure!(
                 storage_api::settle_expired_challenges(&mut runtime, &core).await??
-                    == 3 + SETTLEMENT_BATCH as u64,
+                    == (challenge_count + SETTLEMENT_BATCH) as u64,
                 "filestorage cleanup setup budget changed"
             );
             ensure!(
