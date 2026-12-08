@@ -102,7 +102,7 @@ use a constant number of state operations. No explicit membership cap is added.
 
 Forced removal cannot rely on an unbounded member scan in a core block hook. Files
 with at most eight slots are handled directly within one cleanup step. Larger
-files use one persisted reweight job, with the existing 32-step cleanup budget:
+files use one persisted reweight job, with the provisional 64-step cleanup budget:
 
 1. **Prepare:** visit one membership per step using a sorted cursor. Record each
    survivor's weight increase and sum increases belonging to eligible hosts. Old

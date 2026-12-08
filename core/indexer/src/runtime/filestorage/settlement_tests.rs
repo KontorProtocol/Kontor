@@ -19,6 +19,8 @@ use crate::test_utils::{
     por_single_file_proof_bytes, test_runtime, valid_seed_field,
 };
 
+pub(super) const SETTLEMENT_BATCH: usize = 64;
+
 pub(crate) async fn at_height(runtime: &mut Runtime, height: u64) -> Result<()> {
     insert_block(
         &runtime.get_storage_conn(),
@@ -187,7 +189,7 @@ async fn proof_deadline_is_enforced_while_bounded_expiry_leaves_the_challenge_ac
         .await??
         .agreement_id;
     fixture.agreements.push(target.clone());
-    for i in 0..32 {
+    for i in 0..SETTLEMENT_BATCH {
         let id = api::create_agreement(
             &mut runtime,
             &fixture.hosts[0].1,
@@ -254,7 +256,7 @@ async fn proof_deadline_is_enforced_while_bounded_expiry_leaves_the_challenge_ac
     }
     assert_eq!(
         api::expire_challenges(&mut runtime, &core, challenge.deadline_height).await?,
-        32
+        SETTLEMENT_BATCH as u64
     );
     assert_eq!(
         api::get_challenge(&mut runtime, &challenge.challenge_id)
@@ -518,14 +520,15 @@ async fn exhaustion_cleanup_is_bounded_blocks_reentry_and_writes_off_old_obligat
 {
     let (mut runtime, _dir, _name) = test_runtime().await?;
     let pubkeys: Vec<_> = (0..4).map(|_| random_x_only_pubkey()).collect();
-    let fixture = StorageFixture::new(&mut runtime, 40, &pubkeys).await?;
+    let last_file = SETTLEMENT_BATCH + 7;
+    let fixture = StorageFixture::new(&mut runtime, last_file + 1, &pubkeys).await?;
     let mut bond = Decimal::default();
     for requirement in &fixture.requirements {
         bond = add_decimal(bond, *requirement)?;
     }
     fixture.join(&mut runtime, bond).await?;
     let mut challenges = Vec::new();
-    for file in 0..3 {
+    for file in last_file - 3..last_file {
         challenges.push(fixture.challenge(&mut runtime, file, 0).await?);
     }
     let future = fixture.challenge(&mut runtime, 3, 2000).await?;
@@ -557,7 +560,7 @@ async fn exhaustion_cleanup_is_bounded_blocks_reentry_and_writes_off_old_obligat
     api::join_agreement(&mut runtime, &fixture.hosts[2].1, &pending).await??;
     api::expire_challenges(&mut runtime, &core, 2016).await?;
     let processed = api::settle_expired_challenges(&mut runtime, &core).await??;
-    assert!(processed > 0 && processed <= 64);
+    assert_eq!(processed, SETTLEMENT_BATCH as u64 + challenges.len() as u64);
     assert!(api::is_bond_cleanup_pending(&mut runtime, *id).await?);
     assert_eq!(
         staking::get_stake(&mut runtime, &id.to_string())
@@ -582,29 +585,34 @@ async fn exhaustion_cleanup_is_bounded_blocks_reentry_and_writes_off_old_obligat
             .activated
     );
 
-    assert!(api::is_node_in_agreement(&mut runtime, &fixture.agreements[39], *id).await?);
+    assert!(api::is_node_in_agreement(&mut runtime, &fixture.agreements[last_file], *id).await?);
     assert_eq!(
-        api::leave_agreement(&mut runtime, signer, &fixture.agreements[39]).await?,
+        api::leave_agreement(&mut runtime, signer, &fixture.agreements[last_file]).await?,
         Err(Error::Message("bond cleanup pending".into()))
     );
     let other = api::create_challenge_for_agreement(
         &mut runtime,
         &fixture.hosts[1].1,
-        &fixture.agreements[39],
+        &fixture.agreements[last_file],
         fixture.hosts[1].0,
         0,
         valid_seed_field(2).bytes.to_vec(),
     )
     .await??;
     assert_eq!(
-        api::leave_agreement(&mut runtime, &fixture.hosts[1].1, &fixture.agreements[39]).await?,
+        api::leave_agreement(
+            &mut runtime,
+            &fixture.hosts[1].1,
+            &fixture.agreements[last_file]
+        )
+        .await?,
         Err(Error::Message(
             "departure would violate minimum replication".into()
         ))
     );
     let replacement = StorageFixture::new(&mut runtime, 0, &[random_x_only_pubkey()]).await?;
     let replacement = &replacement.hosts[0].1;
-    let replacement_bond = add_decimal(required, fixture.requirements[39])?;
+    let replacement_bond = add_decimal(required, fixture.requirements[last_file])?;
     staking::add_stake(&mut runtime, replacement, replacement_bond).await??;
     assert!(
         api::join_agreement(&mut runtime, replacement, &pending)
@@ -612,11 +620,16 @@ async fn exhaustion_cleanup_is_bounded_blocks_reentry_and_writes_off_old_obligat
             .activated
     );
     assert!(
-        !api::join_agreement(&mut runtime, replacement, &fixture.agreements[39])
+        !api::join_agreement(&mut runtime, replacement, &fixture.agreements[last_file])
             .await??
             .activated
     );
-    api::leave_agreement(&mut runtime, &fixture.hosts[1].1, &fixture.agreements[39]).await??;
+    api::leave_agreement(
+        &mut runtime,
+        &fixture.hosts[1].1,
+        &fixture.agreements[last_file],
+    )
+    .await??;
     assert_eq!(
         api::get_node_reservation(&mut runtime, fixture.hosts[1].0).await?,
         bond
@@ -632,7 +645,7 @@ async fn exhaustion_cleanup_is_bounded_blocks_reentry_and_writes_off_old_obligat
     );
     assert_eq!(
         api::get_node_reservation(&mut runtime, fixture.hosts[1].0).await?,
-        sub_decimal(bond, fixture.requirements[39])?
+        sub_decimal(bond, fixture.requirements[last_file])?
     );
     assert_eq!(
         staking::get_stake(&mut runtime, &fixture.hosts[1].0.to_string())
@@ -641,7 +654,7 @@ async fn exhaustion_cleanup_is_bounded_blocks_reentry_and_writes_off_old_obligat
             .stake,
         sub_decimal(
             Decimal::from("1000"),
-            mul_decimal(fixture.requirements[39], Decimal::from("30"))?
+            mul_decimal(fixture.requirements[last_file], Decimal::from("30"))?
         )?
     );
     assert!(!api::is_bond_cleanup_pending(&mut runtime, *id).await?);
@@ -664,7 +677,7 @@ async fn exhaustion_cleanup_is_bounded_blocks_reentry_and_writes_off_old_obligat
         assert!(!api::is_node_in_agreement(&mut runtime, agreement, *id).await?);
         assert_eq!(
             api::is_node_in_agreement(&mut runtime, agreement, fixture.hosts[1].0).await?,
-            index != 39
+            index != last_file
         );
     }
     staking::add_stake(&mut runtime, signer, Decimal::from("100")).await??;

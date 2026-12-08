@@ -141,8 +141,8 @@ run_block_lifecycle(block):
   staking::distribute_ordering_reward(e.ordering_minted)
   filestorage::accrue_storage_rewards()      // allocate, mint, and escrow eligible share
   record_block_root()
-  expire_challenges(height)                 // at most 32 due challenges
-  filestorage::settle_expired_challenges()   // at most 32 penalties + 32 cleanup steps
+  expire_challenges(height)                 // at most 64 due challenges
+  filestorage::settle_expired_challenges()   // at most 64 penalties + 64 cleanup steps
   generate_challenges_for_block(height, hash)
   process_pending_validators(height)
   commit()
@@ -249,7 +249,7 @@ to the ACTIVE validator set, stake-weighted** — not to batch signers.
   arithmetic errors, or failed token burns must not be converted into a silent skip.
   The block savepoint rolls back all partial effects. The older blanket skip-and-alert
   proposal is superseded by these distinctions.
-- Expiry, penalty settlement, and cleanup each have a 32-item budget. Penalties and
+- Expiry, penalty settlement, and cleanup each have a provisional 64-item budget. Penalties and
   cleanup have separate budgets so a large exhausted account cannot starve unrelated
   penalties. Indexed deadline/key order and the FIFO cleanup queue are deterministic.
 

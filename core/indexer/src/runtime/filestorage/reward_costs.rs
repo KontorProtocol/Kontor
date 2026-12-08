@@ -6,7 +6,7 @@ use anyhow::{Result, ensure};
 use serde_json::json;
 
 use super::api;
-use super::settlement_tests::{StorageFixture, at_height};
+use super::settlement_tests::{SETTLEMENT_BATCH, StorageFixture, at_height};
 use crate::reg_tester::random_x_only_pubkey;
 use crate::runtime::costs::snapshot;
 use crate::runtime::fuel::FuelGauge;
@@ -130,7 +130,7 @@ async fn reward_costs_across_membership_and_file_counts() -> Result<()> {
 #[ignore = "manual challenge index lifecycle costs"]
 async fn conditional_challenge_index_costs() -> Result<()> {
     let core = Signer::Core(Box::new(Signer::Nobody));
-    for files in [1, 32] {
+    for files in [1, 32, SETTLEMENT_BATCH] {
         let (mut runtime, _dir, _name) = test_runtime().await?;
         runtime.set_context(1, None, None, None).await;
         let keys: Vec<_> = (0..3).map(|_| random_x_only_pubkey()).collect();

@@ -85,7 +85,9 @@ const COLLATERAL_SCALE: u64 = 1_000_000;
 const LN_10: &str = "2.302585092994045684";
 // Preproduction value; production calibration remains a separate release gate.
 const LAMBDA_SLASH: u64 = 30;
-const SETTLEMENT_WORK_LIMIT: usize = 32;
+// Provisional per-pass budget. Calibrate against full-block timings on validator
+// hardware, including penalties that exhaust a host's bond.
+const SETTLEMENT_WORK_LIMIT: usize = 64;
 
 // ─────────────────────────────────────────────────────────────────
 // STORAGE INDEX MODEL
