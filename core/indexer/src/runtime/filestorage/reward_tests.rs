@@ -507,3 +507,47 @@ async fn failed_payout_restores_credit_and_a_different_signer_cannot_claim_it() 
     oracle.claim(&mut runtime, *node, signer).await?;
     Ok(())
 }
+#[tokio::test]
+async fn exhausted_replicas_stop_earning_until_a_replacement_joins() -> Result<()> {
+    let (mut runtime, _dir, _name) = test_runtime().await?;
+    let keys: Vec<_> = (0..4).map(|_| random_x_only_pubkey()).collect();
+    let fixture = StorageFixture::new(&mut runtime, 1, &keys).await?;
+    let file = &fixture.agreements[0];
+    for (_, signer) in &fixture.hosts[..3] {
+        staking::add_stake(&mut runtime, signer, fixture.requirements[0]).await??;
+        api::join_agreement(&mut runtime, signer, file).await??;
+    }
+
+    let mut oracle = Oracle::default();
+    let mut height = 2;
+    at_height(&mut runtime, height).await?;
+    assert!(oracle.accrue(&mut runtime).await? > Decimal::default());
+    for (node, signer) in &fixture.hosts[..3] {
+        let challenge = api::create_challenge_for_agreement(
+            &mut runtime,
+            signer,
+            file,
+            *node,
+            height,
+            valid_seed_field(height).bytes.to_vec(),
+        )
+        .await??;
+        height = challenge.deadline_height + 1;
+        at_height(&mut runtime, height).await?;
+        api::expire_challenges(&mut runtime, &core(), height).await?;
+        api::settle_expired_challenges(&mut runtime, &core()).await??;
+        assert!(!api::is_node_in_agreement(&mut runtime, file, *node).await?);
+    }
+    assert_eq!(oracle.accrue(&mut runtime).await?, Decimal::default());
+
+    let replacement = &fixture.hosts[3].1;
+    staking::add_stake(&mut runtime, replacement, fixture.requirements[0]).await??;
+    assert!(
+        !api::join_agreement(&mut runtime, replacement, file)
+            .await??
+            .activated
+    );
+    at_height(&mut runtime, height + 1).await?;
+    assert!(oracle.accrue(&mut runtime).await? > Decimal::default());
+    Ok(())
+}
