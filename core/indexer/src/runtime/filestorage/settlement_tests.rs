@@ -13,10 +13,10 @@ use crate::runtime::staking::api as staking;
 use crate::runtime::token::api as token;
 use crate::runtime::wit::Signer;
 use crate::runtime::wit::kontor::built_in::context::HolderRef;
-use crate::runtime::{Decimal, Error, RawFileDescriptor, Runtime, Storage};
+use crate::runtime::{Decimal, Error, RawFileDescriptor, Runtime};
 use crate::test_utils::{
-    make_descriptor, new_mock_block_hash, por_single_file_proof_bytes, test_runtime,
-    valid_seed_field,
+    LUCKY_HASH_50000, lucky_hash, make_descriptor, new_mock_block_hash,
+    por_single_file_proof_bytes, test_runtime, valid_seed_field,
 };
 
 pub(crate) async fn at_height(runtime: &mut Runtime, height: u64) -> Result<()> {
@@ -66,7 +66,7 @@ async fn challenges_keep_their_enrollment_across_rejoin_settlement_and_rollback(
     let core = Signer::Core(Box::new(Signer::Nobody));
     let old = fixture.challenge(&mut runtime, 0, 0).await?;
     assert_eq!(challenge_generation(&runtime, &old).await?, Some(1));
-    for _ in 0..2 {
+    for depart_again in [false, true] {
         runtime.storage.savepoint().await?;
         api::leave_agreement(&mut runtime, signer, file).await??;
         api::join_agreement(&mut runtime, signer, file).await??;
@@ -88,19 +88,80 @@ async fn challenges_keep_their_enrollment_across_rejoin_settlement_and_rollback(
         );
         let new = fixture.challenge(&mut runtime, 0, 2016).await?;
         assert_eq!(challenge_generation(&runtime, &new).await?, Some(2));
+        if depart_again {
+            api::leave_agreement(&mut runtime, signer, file).await??;
+        }
         api::settle_expired_challenges(&mut runtime, &core).await??;
         assert_eq!(challenge_generation(&runtime, &old).await?, None);
         assert_eq!(challenge_generation(&runtime, &new).await?, Some(2));
-        assert!(api::is_node_in_agreement(&mut runtime, file, *id).await?);
+        assert_eq!(
+            api::is_node_in_agreement(&mut runtime, file, *id).await?,
+            !depart_again
+        );
         assert_eq!(
             api::get_node_reservation(&mut runtime, *id).await?,
             fixture.requirements[0]
         );
+        if depart_again {
+            at_height(&mut runtime, 4032).await?;
+            assert_eq!(api::expire_challenges(&mut runtime, &core, 4032).await?, 1);
+            api::settle_expired_challenges(&mut runtime, &core).await??;
+            assert_eq!(challenge_generation(&runtime, &new).await?, None);
+            assert_eq!(
+                api::get_node_reservation(&mut runtime, *id).await?,
+                Decimal::default()
+            );
+        }
         runtime.storage.rollback().await?;
         runtime.set_context(0, None, None, None).await;
         assert_eq!(challenge_generation(&runtime, &old).await?, Some(1));
         assert_eq!(challenge_generation(&runtime, &new).await?, None);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn block_draw_records_the_selected_enrollment_and_preserves_an_existing_id() -> Result<()> {
+    let (mut runtime, _dir, _name) = test_runtime().await?;
+    let pubkeys: Vec<_> = (0..4).map(|_| random_x_only_pubkey()).collect();
+    let fixture = StorageFixture::new(&mut runtime, 1, &pubkeys).await?;
+    fixture.join(&mut runtime, Decimal::from("1000")).await?;
+    let file = &fixture.agreements[0];
+    for (_, host) in &fixture.hosts {
+        api::leave_agreement(&mut runtime, host, file).await??;
+        api::join_agreement(&mut runtime, host, file).await??;
+    }
+    let core = Signer::Core(Box::new(Signer::Nobody));
+    let hash = lucky_hash(LUCKY_HASH_50000);
+    at_height(&mut runtime, 50000).await?;
+    let draws =
+        api::generate_challenges_for_block(&mut runtime, &core, 50000, hash.to_vec()).await?;
+    let [draw] = draws.as_slice() else {
+        panic!("expected a single challenge")
+    };
+    assert_eq!(
+        challenge_generation(&runtime, &draw.challenge_id).await?,
+        Some(2)
+    );
+    at_height(&mut runtime, draw.deadline_height).await?;
+    assert_eq!(
+        api::expire_challenges(&mut runtime, &core, draw.deadline_height).await?,
+        1
+    );
+    let repeated =
+        api::generate_challenges_for_block(&mut runtime, &core, 50000, hash.to_vec()).await?;
+    assert!(repeated.is_empty());
+    assert_eq!(
+        api::get_challenge(&mut runtime, &draw.challenge_id)
+            .await?
+            .unwrap()
+            .status,
+        ChallengeStatus::Expired
+    );
+    assert_eq!(
+        challenge_generation(&runtime, &draw.challenge_id).await?,
+        Some(2)
+    );
     Ok(())
 }
 
@@ -590,6 +651,7 @@ async fn exhaustion_cleanup_is_bounded_blocks_reentry_and_writes_off_old_obligat
         Decimal::default()
     );
     for challenge in challenges.iter().chain([&future]) {
+        assert_eq!(challenge_generation(&runtime, challenge).await?, None);
         assert_eq!(
             api::get_challenge(&mut runtime, challenge)
                 .await?
@@ -625,6 +687,7 @@ async fn exhaustion_cleanup_is_bounded_blocks_reentry_and_writes_off_old_obligat
     runtime.storage.rollback().await?;
     assert!(!api::is_bond_cleanup_pending(&mut runtime, *id).await?);
     assert_eq!(api::get_node_reservation(&mut runtime, *id).await?, bond);
+    assert_eq!(challenge_generation(&runtime, &future).await?, Some(1));
     assert_eq!(
         api::get_challenge(&mut runtime, &future)
             .await?
