@@ -189,14 +189,19 @@ async fn storage_rewards_match_eager_accounting_through_membership_changes_and_r
                         .await??;
                 }
                 7 => {
-                    for (_, signer) in &fixture.hosts[..4] {
-                        api::leave_agreement(&mut runtime, signer, &fixture.agreements[0])
-                            .await??;
-                    }
-                    for (_, signer) in &fixture.hosts[1..4] {
-                        api::leave_agreement(&mut runtime, signer, &fixture.agreements[1])
-                            .await??;
-                    }
+                    api::leave_agreement(&mut runtime, &fixture.hosts[0].1, &fixture.agreements[0])
+                        .await??;
+                    assert_eq!(
+                        api::leave_agreement(
+                            &mut runtime,
+                            &fixture.hosts[1].1,
+                            &fixture.agreements[1]
+                        )
+                        .await?,
+                        Err(Error::Message(
+                            "departure would violate minimum replication".into()
+                        ))
+                    );
                 }
                 9 => {
                     api::join_agreement(&mut runtime, &fixture.hosts[4].1, &fixture.agreements[0])
@@ -206,7 +211,7 @@ async fn storage_rewards_match_eager_accounting_through_membership_changes_and_r
             }
             let amount = oracle.accrue(&mut runtime).await?;
             if height == 7 || height == 8 {
-                assert_eq!(amount, Decimal::default());
+                assert!(amount > Decimal::default());
             }
             let (node, signer) = &fixture.hosts[(height % 5) as usize];
             oracle.claim(&mut runtime, *node, signer).await?;

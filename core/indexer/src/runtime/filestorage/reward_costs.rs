@@ -58,7 +58,7 @@ async fn measured<T>(
 #[ignore = "manual reward fuel and storage cost measurements"]
 async fn reward_costs_across_membership_and_file_counts() -> Result<()> {
     let core = Signer::Core(Box::new(Signer::Nobody));
-    for (members, files) in [(3, 1), (9, 1), (32, 1), (128, 1), (3, 16), (3, 64)] {
+    for (members, files) in [(4, 1), (9, 1), (32, 1), (128, 1), (4, 16), (4, 64)] {
         let (mut runtime, _dir, _name) = test_runtime().await?;
         let keys: Vec<_> = (0..members).map(|_| random_x_only_pubkey()).collect();
         let fixture = StorageFixture::new(&mut runtime, files, &keys).await?;

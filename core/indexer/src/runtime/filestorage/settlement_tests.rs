@@ -277,7 +277,7 @@ impl StorageFixture {
 async fn partial_shortfall_retains_service_and_settlement_preserves_a_new_challenge() -> Result<()>
 {
     let (mut runtime, _dir, _name) = test_runtime().await?;
-    let pubkeys: Vec<_> = (0..3).map(|_| random_x_only_pubkey()).collect();
+    let pubkeys: Vec<_> = (0..4).map(|_| random_x_only_pubkey()).collect();
     let fixture = StorageFixture::new(&mut runtime, 2, &pubkeys).await?;
     let penalty = mul_decimal(fixture.requirements[0], Decimal::from("30"))?;
     let remainder = div_decimal(fixture.requirements[0], Decimal::from("2"))?;
@@ -381,7 +381,7 @@ async fn partial_shortfall_retains_service_and_settlement_preserves_a_new_challe
 async fn exhaustion_cleanup_is_bounded_blocks_reentry_and_writes_off_old_obligations() -> Result<()>
 {
     let (mut runtime, _dir, _name) = test_runtime().await?;
-    let pubkeys: Vec<_> = (0..3).map(|_| random_x_only_pubkey()).collect();
+    let pubkeys: Vec<_> = (0..4).map(|_| random_x_only_pubkey()).collect();
     let fixture = StorageFixture::new(&mut runtime, 40, &pubkeys).await?;
     let mut bond = Decimal::default();
     for requirement in &fixture.requirements {
@@ -397,6 +397,28 @@ async fn exhaustion_cleanup_is_bounded_blocks_reentry_and_writes_off_old_obligat
     let core = Signer::Core(Box::new(Signer::Nobody));
     at_height(&mut runtime, 2016).await?;
     runtime.storage.savepoint().await?;
+    // This pending file stays in the active membership index until the bounded
+    // cleanup reaches it. Create it late enough that the activation window is open.
+    let pending = api::create_agreement(
+        &mut runtime,
+        signer,
+        make_descriptor(
+            "zz-pending".into(),
+            vec![1; 32],
+            16,
+            100,
+            "pending.txt".into(),
+        ),
+    )
+    .await??
+    .agreement_id;
+    let required = api::get_agreement(&mut runtime, &pending)
+        .await?
+        .unwrap()
+        .required_collateral;
+    staking::add_stake(&mut runtime, signer, required).await??;
+    api::join_agreement(&mut runtime, signer, &pending).await??;
+    api::join_agreement(&mut runtime, &fixture.hosts[2].1, &pending).await??;
     api::expire_challenges(&mut runtime, &core, 2016).await?;
     let processed = api::settle_expired_challenges(&mut runtime, &core).await??;
     assert!(processed > 0 && processed <= 64);
@@ -417,6 +439,14 @@ async fn exhaustion_cleanup_is_bounded_blocks_reentry_and_writes_off_old_obligat
             .await?,
         Err(Error::Message("bond cleanup pending".into()))
     );
+    assert!(api::is_node_in_agreement(&mut runtime, &pending, *id).await?);
+    assert!(
+        !api::join_agreement(&mut runtime, &fixture.hosts[3].1, &pending)
+            .await??
+            .activated
+    );
+
+    assert!(api::is_node_in_agreement(&mut runtime, &fixture.agreements[39], *id).await?);
     let other = api::create_challenge_for_agreement(
         &mut runtime,
         &fixture.hosts[1].1,
@@ -426,6 +456,25 @@ async fn exhaustion_cleanup_is_bounded_blocks_reentry_and_writes_off_old_obligat
         valid_seed_field(2).bytes.to_vec(),
     )
     .await??;
+    assert_eq!(
+        api::leave_agreement(&mut runtime, &fixture.hosts[1].1, &fixture.agreements[39]).await?,
+        Err(Error::Message(
+            "departure would violate minimum replication".into()
+        ))
+    );
+    let replacement = StorageFixture::new(&mut runtime, 0, &[random_x_only_pubkey()]).await?;
+    let replacement = &replacement.hosts[0].1;
+    staking::add_stake(&mut runtime, replacement, Decimal::from("10")).await??;
+    assert!(
+        api::join_agreement(&mut runtime, replacement, &pending)
+            .await??
+            .activated
+    );
+    assert!(
+        !api::join_agreement(&mut runtime, replacement, &fixture.agreements[39])
+            .await??
+            .activated
+    );
     api::leave_agreement(&mut runtime, &fixture.hosts[1].1, &fixture.agreements[39]).await??;
     assert_eq!(
         api::get_node_reservation(&mut runtime, fixture.hosts[1].0).await?,

@@ -22,7 +22,7 @@ async fn obligations_survive_departure_and_expiry_and_follow_block_rollback() ->
     runtime.set_context(1, None, None, None).await;
     let core = Signer::Core(Box::new(Signer::Nobody));
     let mut signers = Vec::new();
-    for _ in 0..3 {
+    for _ in 0..6 {
         let identity = runtime
             .get_or_create_identity(&random_x_only_pubkey())
             .await?;
@@ -86,7 +86,7 @@ async fn obligations_survive_departure_and_expiry_and_follow_block_rollback() ->
             valid_seed_field(1).bytes.to_vec(),
         )
         .await??;
-        for (_, signer) in &signers {
+        for (_, signer) in &signers[..3] {
             api::leave_agreement(&mut runtime, signer, &agreement).await??;
         }
         assert!(api::has_storage_obligations(&mut runtime, signers[0].0).await?);
@@ -94,7 +94,7 @@ async fn obligations_survive_departure_and_expiry_and_follow_block_rollback() ->
             api::get_node_reservation(&mut runtime, signers[0].0).await?,
             required
         );
-        for (id, _) in &signers[1..] {
+        for (id, _) in &signers[1..3] {
             assert!(!api::has_storage_obligations(&mut runtime, *id).await?);
             assert_eq!(
                 api::get_node_reservation(&mut runtime, *id).await?,
@@ -140,7 +140,7 @@ async fn obligations_survive_departure_and_expiry_and_follow_block_rollback() ->
             );
         }
     }
-    for (id, signer) in &signers {
+    for (id, signer) in &signers[..3] {
         api::leave_agreement(&mut runtime, signer, &agreement).await??;
         assert!(!api::has_storage_obligations(&mut runtime, *id).await?);
         assert_eq!(
@@ -247,7 +247,7 @@ async fn collateral_capacity_uses_frozen_quotes_and_atomic_reservations() -> Res
     runtime.set_context(1, None, None, None).await;
     let core = Signer::Core(Box::new(Signer::Nobody));
     let mut hosts = Vec::new();
-    for _ in 0..3 {
+    for _ in 0..4 {
         let identity = runtime
             .get_or_create_identity(&random_x_only_pubkey())
             .await?;

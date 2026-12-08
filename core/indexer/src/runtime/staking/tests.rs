@@ -443,6 +443,11 @@ async fn withdrawal_checks_storage_after_maturity_including_expired_challenges()
     for signer in [&bob, &carol] {
         filestorage::join_agreement(&mut runtime, signer, &agreement).await??;
     }
+    for _ in 0..2 {
+        let peer = funded_signer(&mut runtime).await?;
+        api::add_stake(&mut runtime, &peer, amount).await??;
+        filestorage::join_agreement(&mut runtime, &peer, &agreement).await??;
+    }
     let challenge = filestorage::create_challenge_for_agreement(
         &mut runtime,
         &alice,
@@ -502,7 +507,7 @@ async fn storage_bond_survives_entering_and_leaving_validation() -> Result<()> {
     )
     .await??
     .agreement_id;
-    for _ in 0..2 {
+    for _ in 0..3 {
         let peer = funded_signer(&mut runtime).await?;
         api::add_stake(&mut runtime, &peer, Decimal::from("1")).await??;
         filestorage::join_agreement(&mut runtime, &peer, &agreement).await??;
@@ -521,7 +526,7 @@ async fn storage_bond_survives_entering_and_leaving_validation() -> Result<()> {
     assert_eq!(joined.stake, Decimal::from("100"));
     assert_eq!(
         escrow(&mut runtime).await?,
-        joined.stake + Decimal::from("2")
+        joined.stake + Decimal::from("3")
     );
     assert!(api::begin_unstake(&mut runtime, &signer).await?.is_err());
     advance(&mut runtime, joined.activation_height).await?;
@@ -572,7 +577,7 @@ async fn storage_bond_survives_entering_and_leaving_validation() -> Result<()> {
     let canceled = api::leave_validation(&mut runtime, &signer).await??;
     assert_eq!(canceled.status, ValidatorStatus::Inactive);
     assert_eq!(canceled.stake, bond.stake);
-    assert_eq!(escrow(&mut runtime).await?, bond.stake + Decimal::from("2"));
+    assert_eq!(escrow(&mut runtime).await?, bond.stake + Decimal::from("3"));
     assert!(filestorage::has_storage_obligations(&mut runtime, node).await?);
     Ok(())
 }

@@ -271,6 +271,7 @@ async fn e2e_cross_block_aggregation_with_new_agreement(runtime: &mut Runtime) -
     assert!(reserved > 0u64.try_into()?);
     staking::begin_unstake(runtime, &s1).await??;
     for agreement in [&created_a, &created_b] {
+        filestorage::join_agreement(runtime, &s4, &agreement.agreement_id).await??;
         filestorage::leave_agreement(runtime, &s1, &agreement.agreement_id).await??;
     }
     assert!(filestorage::has_storage_obligations(runtime, prover).await?);

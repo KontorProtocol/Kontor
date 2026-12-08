@@ -333,7 +333,7 @@ async fn filestorage_admission_checks_bond(runtime: &mut Runtime) -> Result<()> 
         required
     );
 
-    join_n_distinct(runtime, a, 2).await?;
+    join_n_distinct(runtime, a, 3).await?;
     staking::begin_unstake(runtime, &signer).await??;
     assert!(filestorage::is_node_in_agreement(runtime, a, joined.node_id).await?);
     assert_eq!(
@@ -358,7 +358,7 @@ async fn filestorage_admission_checks_bond(runtime: &mut Runtime) -> Result<()> 
         Err(Error::Message("withdrawal already requested".into()))
     );
     let nodes = filestorage::get_agreement_nodes(runtime, a).await?;
-    assert_eq!(nodes.len(), 3);
+    assert_eq!(nodes.len(), 4);
     assert!(has_node(&nodes, joined.node_id, false));
     assert_eq!(
         staking::get_stake(runtime, &signer).await?.unwrap().stake,
@@ -460,7 +460,7 @@ async fn filestorage_leave_agreement(runtime: &mut Runtime) -> Result<()> {
     let r1 = filestorage::join_agreement(runtime, &s1, &created.agreement_id).await??;
     let r2 = filestorage::join_agreement(runtime, &s2, &created.agreement_id).await??;
 
-    join_n_distinct(runtime, &created.agreement_id, 1).await?;
+    join_n_distinct(runtime, &created.agreement_id, 2).await?;
 
     // s1 leaves its own membership
     let result = filestorage::leave_agreement(runtime, &s1, &created.agreement_id).await??;
@@ -469,7 +469,7 @@ async fn filestorage_leave_agreement(runtime: &mut Runtime) -> Result<()> {
 
     // Verify s1's node is removed, s2's remains active
     let nodes = filestorage::get_agreement_nodes(runtime, &created.agreement_id).await?;
-    assert_eq!(nodes.len(), 3);
+    assert_eq!(nodes.len(), 4);
     assert!(has_node(&nodes, r1.node_id, false));
     assert!(has_node(&nodes, r2.node_id, true));
 
@@ -505,7 +505,7 @@ async fn filestorage_leave_nonexistent_agreement_fails(runtime: &mut Runtime) ->
     Ok(())
 }
 
-async fn filestorage_leave_does_not_deactivate(runtime: &mut Runtime) -> Result<()> {
+async fn filestorage_rejects_leave_at_replication_floor(runtime: &mut Runtime) -> Result<()> {
     let s1 = bonded_identity(runtime).await?;
     let s2 = bonded_identity(runtime).await?;
     let s3 = bonded_identity(runtime).await?;
@@ -527,19 +527,18 @@ async fn filestorage_leave_does_not_deactivate(runtime: &mut Runtime) -> Result<
     let agreement = filestorage::get_agreement(runtime, &created.agreement_id).await?;
     assert!(agreement.expect("exists").status == filestorage::AgreementStatus::Active);
 
-    // Leave nodes until below min_nodes (each signer leaves its own membership)
-    filestorage::leave_agreement(runtime, &s1, &created.agreement_id).await??;
-    filestorage::leave_agreement(runtime, &s2, &created.agreement_id).await??;
-
-    // Agreement should still be active (no deactivation)
-    let agreement = filestorage::get_agreement(runtime, &created.agreement_id).await?;
-    let agreement = agreement.expect("agreement should exist");
-    assert!(agreement.status == filestorage::AgreementStatus::Active); // Still active!
+    let err = filestorage::leave_agreement(runtime, &s1, &created.agreement_id)
+        .await?
+        .unwrap_err();
+    assert_eq!(
+        err,
+        Error::Message("departure would violate minimum replication".into())
+    );
 
     let nodes = filestorage::get_agreement_nodes(runtime, &created.agreement_id).await?;
     assert_eq!(nodes.len(), 3);
-    assert!(has_node(&nodes, r1.node_id, false));
-    assert!(has_node(&nodes, r2.node_id, false));
+    assert!(has_node(&nodes, r1.node_id, true));
+    assert!(has_node(&nodes, r2.node_id, true));
     assert!(has_node(&nodes, r3.node_id, true));
 
     Ok(())
@@ -561,7 +560,7 @@ async fn filestorage_is_node_in_agreement(runtime: &mut Runtime) -> Result<()> {
     // Join node
     let joined = filestorage::join_agreement(runtime, &signer, &created.agreement_id).await??;
     let n1 = joined.node_id;
-    join_n_distinct(runtime, &created.agreement_id, 2).await?;
+    join_n_distinct(runtime, &created.agreement_id, 3).await?;
 
     // Node should be in agreement
     let is_in = filestorage::is_node_in_agreement(runtime, &created.agreement_id, n1).await?;
@@ -599,7 +598,7 @@ async fn filestorage_rejoin_after_leave(runtime: &mut Runtime) -> Result<()> {
     let created = filestorage::create_agreement(runtime, &signer, descriptor).await??;
     let joined = filestorage::join_agreement(runtime, &signer, &created.agreement_id).await??;
     let n1 = joined.node_id;
-    join_n_distinct(runtime, &created.agreement_id, 2).await?;
+    join_n_distinct(runtime, &created.agreement_id, 3).await?;
 
     // Verify node is in
     let is_in = filestorage::is_node_in_agreement(runtime, &created.agreement_id, n1).await?;
@@ -621,7 +620,7 @@ async fn filestorage_rejoin_after_leave(runtime: &mut Runtime) -> Result<()> {
     assert!(is_in);
 
     let nodes = filestorage::get_agreement_nodes(runtime, &created.agreement_id).await?;
-    assert_eq!(nodes.len(), 3);
+    assert_eq!(nodes.len(), 4);
 
     Ok(())
 }
@@ -834,7 +833,7 @@ pub async fn run_regtest(runtime: &mut Runtime) -> Result<()> {
     filestorage_leave_agreement(runtime).await?;
     filestorage_leave_nonmember_fails(runtime).await?;
     filestorage_leave_nonexistent_agreement_fails(runtime).await?;
-    filestorage_leave_does_not_deactivate(runtime).await?;
+    filestorage_rejects_leave_at_replication_floor(runtime).await?;
     filestorage_is_node_in_agreement(runtime).await?;
     filestorage_is_node_in_nonexistent_agreement(runtime).await?;
     filestorage_rejoin_after_leave(runtime).await?;
