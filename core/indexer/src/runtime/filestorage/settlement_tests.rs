@@ -1,7 +1,9 @@
-use anyhow::Result;
-use indexer_types::BlockRow;
+use anyhow::{Context, Result};
+use indexer_types::{BlockRow, deserialize};
 use kontor_crypto::api::prepare_file;
+use stdlib::KeyPath;
 
+use super::address;
 use super::api::{self, ChallengeStatus};
 use crate::database::queries::insert_block;
 use crate::protocol::v1::types::field_element_to_bytes;
@@ -11,7 +13,7 @@ use crate::runtime::staking::api as staking;
 use crate::runtime::token::api as token;
 use crate::runtime::wit::Signer;
 use crate::runtime::wit::kontor::built_in::context::HolderRef;
-use crate::runtime::{Decimal, Error, RawFileDescriptor, Runtime};
+use crate::runtime::{Decimal, Error, RawFileDescriptor, Runtime, Storage};
 use crate::test_utils::{
     make_descriptor, new_mock_block_hash, por_single_file_proof_bytes, test_runtime,
     valid_seed_field,
@@ -35,6 +37,71 @@ pub(crate) struct StorageFixture {
     pub hosts: Vec<(u64, Signer)>,
     pub agreements: Vec<String>,
     pub requirements: Vec<Decimal>,
+}
+
+// The private binding has no public WIT accessor. Field 26 is ProtocolState.challenge_generations.
+async fn challenge_generation(runtime: &Runtime, challenge: &str) -> Result<Option<u64>> {
+    let contract = runtime
+        .storage
+        .contract_id(&address())
+        .await?
+        .context("missing filestorage")?;
+    let path = KeyPath::new().push_interned(26).push(challenge);
+    runtime
+        .storage
+        .get(u64::MAX, contract, &path)
+        .await?
+        .map(|bytes| deserialize(&bytes))
+        .transpose()
+}
+
+#[tokio::test]
+async fn challenges_keep_their_enrollment_across_rejoin_settlement_and_rollback() -> Result<()> {
+    let (mut runtime, _dir, _name) = test_runtime().await?;
+    let pubkeys: Vec<_> = (0..4).map(|_| random_x_only_pubkey()).collect();
+    let fixture = StorageFixture::new(&mut runtime, 1, &pubkeys).await?;
+    fixture.join(&mut runtime, Decimal::from("1000")).await?;
+    let (id, signer) = &fixture.hosts[0];
+    let file = &fixture.agreements[0];
+    let core = Signer::Core(Box::new(Signer::Nobody));
+    let old = fixture.challenge(&mut runtime, 0, 0).await?;
+    assert_eq!(challenge_generation(&runtime, &old).await?, Some(1));
+    for _ in 0..2 {
+        runtime.storage.savepoint().await?;
+        api::leave_agreement(&mut runtime, signer, file).await??;
+        api::join_agreement(&mut runtime, signer, file).await??;
+        at_height(&mut runtime, 2016).await?;
+        assert_eq!(api::expire_challenges(&mut runtime, &core, 2016).await?, 1);
+        assert_eq!(challenge_generation(&runtime, &old).await?, Some(1));
+        let duplicate = api::create_challenge_for_agreement(
+            &mut runtime,
+            signer,
+            file,
+            *id,
+            0,
+            valid_seed_field(1).bytes.to_vec(),
+        )
+        .await?;
+        assert_eq!(
+            duplicate.unwrap_err(),
+            Error::Message("challenge already issued".into())
+        );
+        let new = fixture.challenge(&mut runtime, 0, 2016).await?;
+        assert_eq!(challenge_generation(&runtime, &new).await?, Some(2));
+        api::settle_expired_challenges(&mut runtime, &core).await??;
+        assert_eq!(challenge_generation(&runtime, &old).await?, None);
+        assert_eq!(challenge_generation(&runtime, &new).await?, Some(2));
+        assert!(api::is_node_in_agreement(&mut runtime, file, *id).await?);
+        assert_eq!(
+            api::get_node_reservation(&mut runtime, *id).await?,
+            fixture.requirements[0]
+        );
+        runtime.storage.rollback().await?;
+        runtime.set_context(0, None, None, None).await;
+        assert_eq!(challenge_generation(&runtime, &old).await?, Some(1));
+        assert_eq!(challenge_generation(&runtime, &new).await?, None);
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -114,7 +181,15 @@ async fn proof_deadline_is_enforced_while_bounded_expiry_leaves_the_challenge_ac
             .verified_count,
             1
         );
+        assert_eq!(
+            challenge_generation(&runtime, &challenge.challenge_id).await?,
+            None
+        );
         runtime.storage.rollback().await?;
+        assert_eq!(
+            challenge_generation(&runtime, &challenge.challenge_id).await?,
+            Some(1)
+        );
     }
     assert_eq!(
         api::expire_challenges(&mut runtime, &core, challenge.deadline_height).await?,

@@ -164,6 +164,7 @@ struct NodeState {
     pub node_id: u64,
     pub active: bool,
     pub collateral_reserved: bool,
+    pub generation: u64,
 }
 
 #[derive(Clone, Default, Storage)]
@@ -295,6 +296,8 @@ struct ProtocolState {
     /// so a file's leaf position in the aggregated ledger tree is stable for life.
     /// Replaces the old lexicographic-`file_id` ordering.
     pub next_ledger_index: u64,
+    // Outstanding penalties still belong to the enrollment that received the challenge.
+    pub challenge_generations: Map<String, u64>,
 }
 
 // `agreement-data`/`challenge-data` are indexed (agreement by `status`; challenge
@@ -539,11 +542,10 @@ impl Guest for Filestorage {
         let membership_key = (agreement_id.clone(), node_id);
 
         // Check if node is already active in agreement
-        if model
-            .memberships()
-            .get(&membership_key)
-            .map(|n| n.active())
-            .unwrap_or(false)
+        let previous = model.memberships().get(&membership_key);
+        if previous
+            .as_ref()
+            .is_some_and(|membership| membership.active())
         {
             return Err(Error::Message(format!(
                 "node {} already in agreement {}",
@@ -568,10 +570,11 @@ impl Guest for Filestorage {
             ));
         }
         let reserved = model.reservations().get(&node_id).unwrap_or_default();
-        let retained = model
-            .memberships()
-            .get(&membership_key)
-            .is_some_and(|m| m.collateral_reserved());
+        let retained = previous.as_ref().is_some_and(|m| m.collateral_reserved());
+        let generation = previous
+            .map_or(0, |m| m.generation())
+            .checked_add(1)
+            .ok_or_else(|| Error::Message("membership generation exhausted".into()))?;
         let next_reserved = if retained {
             reserved
         } else {
@@ -608,6 +611,7 @@ impl Guest for Filestorage {
                 node_id,
                 active: true,
                 collateral_reserved: true,
+                generation,
             },
         );
 
@@ -1142,9 +1146,14 @@ impl Guest for Filestorage {
                 deadline_height,
                 status: ChallengeStatus::Active,
             };
-            model
-                .challenges()
-                .set(&challenge.challenge_id, challenge.clone());
+            let generation = model
+                .memberships()
+                .get(&(agreement_id.clone(), prover_id))
+                .expect("selected active membership exists")
+                .generation();
+            if !record_challenge(&model, &challenge, generation) {
+                continue;
+            }
             agreement.set_active_challenge(Some(challenge.challenge_id.clone()));
 
             new_challenges.push(challenge);
@@ -1203,17 +1212,16 @@ impl Guest for Filestorage {
         }
 
         // Validate node is active in agreement (point read of the flat membership).
-        let is_active = model
+        let membership = model
             .memberships()
             .get(&(agreement_id.clone(), prover_id))
-            .map(|n| n.active())
-            .unwrap_or(false);
-        if !is_active {
-            return Err(Error::Message(format!(
-                "Node {} is not active in agreement {}",
-                prover_id, agreement_id
-            )));
-        }
+            .filter(|n| n.active())
+            .ok_or_else(|| {
+                Error::Message(format!(
+                    "Node {} is not active in agreement {}",
+                    prover_id, agreement_id
+                ))
+            })?;
 
         // No active challenge already exists for this agreement — a point read
         // of the co-located `active_challenge`, not a scan.
@@ -1256,9 +1264,9 @@ impl Guest for Filestorage {
             status: ChallengeStatus::Active,
         };
 
-        model
-            .challenges()
-            .set(&challenge.challenge_id, challenge.clone());
+        if !record_challenge(&model, &challenge, membership.generation()) {
+            return Err(Error::Message("challenge already issued".into()));
+        }
         agreement.set_active_challenge(Some(challenge.challenge_id.clone()));
 
         Ok(challenge)
@@ -1620,6 +1628,24 @@ fn release_unused_reservation(
     Ok(())
 }
 
+fn record_challenge(
+    model: &ProtocolStateWriteModel<context::ProcStorage>,
+    challenge: &ChallengeData,
+    generation: u64,
+) -> bool {
+    // Reusing an ID would overwrite the original obligation after its active slot clears.
+    if model.challenges().get(&challenge.challenge_id).is_some() {
+        return false;
+    }
+    model
+        .challenge_generations()
+        .set(&challenge.challenge_id, generation);
+    model
+        .challenges()
+        .set(&challenge.challenge_id, challenge.clone());
+    true
+}
+
 /// Move a challenge to a terminal status (proven/failed/invalid/expired) and free
 /// its agreement's challenge slot so the agreement can be challenged again. The two
 /// are a unit — a terminal status must always clear the slot — so every caller goes
@@ -1631,6 +1657,11 @@ fn terminate_challenge(
 ) {
     if let Some(challenge) = model.challenges().get(&challenge_id.to_string()) {
         // In-place; the `status`/`due` indexes follow via the get() binding.
+        if matches!(status, ChallengeStatus::Proven | ChallengeStatus::Settled) {
+            model
+                .challenge_generations()
+                .remove(&challenge_id.to_string());
+        }
         challenge.set_status(status);
         if let Some(agreement) = model.agreements().get(&challenge.agreement_id())
             && agreement.active_challenge().as_deref() == Some(challenge_id)
