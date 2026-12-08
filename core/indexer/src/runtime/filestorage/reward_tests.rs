@@ -7,7 +7,7 @@ use super::settlement_tests::{StorageFixture, at_height};
 use super::{address, api};
 use crate::database::queries::{get_contract_id_from_address, get_contract_signer_id};
 use crate::reg_tester::random_x_only_pubkey;
-use crate::runtime::numerics::{add_decimal, sub_decimal};
+use crate::runtime::numerics::{add_decimal, mul_decimal, sub_decimal};
 use crate::runtime::staking::api as staking;
 use crate::runtime::token::api as token;
 use crate::runtime::wit::Signer;
@@ -40,27 +40,42 @@ struct Oracle {
 
 impl Oracle {
     async fn accrue(&mut self, runtime: &mut Runtime) -> Result<Decimal> {
-        let emission = token::mint_emission(runtime, &core(), false).await??;
-        let files = api::get_all_active_agreements(runtime).await?;
-        let weight_scale = BigInt::from(10u64).pow(18);
-        let mut omega = BigInt::from(1000) * &weight_scale;
-        for file in &files {
-            omega += atoms(file.storage_weight);
-        }
-        let step = atoms(emission.storage_unminted) * scale() / (omega * &weight_scale);
-        for file in files {
+        let mut groups = Vec::new();
+        for file in api::get_all_active_agreements(runtime).await? {
             let members: Vec<_> = api::get_agreement_nodes(runtime, &file.agreement_id)
                 .await?
                 .into_iter()
                 .filter(|node| node.active)
                 .collect();
-            if members.is_empty() {
-                continue;
-            }
-            let share = atoms(file.storage_weight) * &weight_scale / members.len();
+            let count = members.len();
+            let mut earning = Vec::new();
             for member in members {
                 if !api::is_bond_cleanup_pending(runtime, member.node_id).await? {
-                    *self.earned.entry(member.node_id).or_default() += &step * &share;
+                    earning.push(member.node_id);
+                }
+            }
+            groups.push((file.storage_weight, count, earning));
+        }
+        self.accrue_for(runtime, &groups).await
+    }
+
+    async fn accrue_for(
+        &mut self,
+        runtime: &mut Runtime,
+        groups: &[(Decimal, usize, Vec<u64>)],
+    ) -> Result<Decimal> {
+        let emission = token::mint_emission(runtime, &core(), false).await??;
+        let weight_scale = BigInt::from(10u64).pow(18);
+        let mut omega = BigInt::from(1000) * &weight_scale;
+        for (weight, _, _) in groups {
+            omega += atoms(*weight);
+        }
+        let step = atoms(emission.storage_unminted) * scale() / (omega * &weight_scale);
+        for (weight, count, earning) in groups {
+            if *count > 0 {
+                let share = atoms(*weight) * &weight_scale / *count;
+                for node in earning {
+                    *self.earned.entry(*node).or_default() += &step * &share;
                 }
             }
         }
@@ -149,6 +164,189 @@ impl Oracle {
         );
         self.check(runtime).await
     }
+}
+
+#[tokio::test]
+async fn an_old_enrollments_miss_preserves_the_new_enrollments_rewards() -> Result<()> {
+    let (mut runtime, _dir, _name) = test_runtime().await?;
+    let keys: Vec<_> = (0..4).map(|_| random_x_only_pubkey()).collect();
+    let fixture = StorageFixture::new(&mut runtime, 2, &keys).await?;
+    let mut groups = Vec::new();
+    for (_, signer) in &fixture.hosts {
+        staking::add_stake(&mut runtime, signer, Decimal::from("1000")).await??;
+    }
+    for (i, file) in fixture.agreements.iter().enumerate() {
+        let members = &fixture.hosts[..4 - i];
+        for (_, signer) in members {
+            api::join_agreement(&mut runtime, signer, file).await??;
+        }
+        let weight = api::get_agreement(&mut runtime, file)
+            .await?
+            .unwrap()
+            .storage_weight;
+        groups.push((
+            weight,
+            members.len(),
+            members.iter().map(|(id, _)| *id).collect(),
+        ));
+    }
+    let mut oracle = Oracle::default();
+    fixture.challenge(&mut runtime, 0, 0).await?;
+    at_height(&mut runtime, 2015).await?;
+    oracle.accrue_for(&mut runtime, &groups).await?;
+    let (host, signer) = &fixture.hosts[0];
+    let file = &fixture.agreements[0];
+    at_height(&mut runtime, 2016).await?;
+    api::leave_agreement(&mut runtime, signer, file).await??;
+    api::join_agreement(&mut runtime, signer, file).await??;
+    oracle.accrue_for(&mut runtime, &groups).await?;
+    assert_eq!(
+        api::expire_challenges(&mut runtime, &core(), 2016).await?,
+        1
+    );
+    at_height(&mut runtime, 2017).await?;
+    oracle.accrue_for(&mut runtime, &groups).await?;
+    assert_eq!(
+        api::settle_expired_challenges(&mut runtime, &core()).await??,
+        1
+    );
+    assert!(api::is_node_in_agreement(&mut runtime, file, *host).await?);
+    at_height(&mut runtime, 2018).await?;
+    oracle.accrue_for(&mut runtime, &groups).await?;
+    oracle.claim(&mut runtime, *host, signer).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn missed_enrollments_stop_earning_even_behind_the_expiry_queue() -> Result<()> {
+    check_queued_cutoff(false).await
+}
+
+#[tokio::test]
+async fn a_queued_last_replica_miss_reduces_actual_emission_funding() -> Result<()> {
+    check_queued_cutoff(true).await
+}
+
+async fn check_queued_cutoff(last_replica: bool) -> Result<()> {
+    let (mut runtime, _dir, _name) = test_runtime().await?;
+    let keys: Vec<_> = (0..3).map(|_| random_x_only_pubkey()).collect();
+    let fixture = StorageFixture::new(&mut runtime, 34, &keys).await?;
+    let reserved = fixture
+        .requirements
+        .iter()
+        .copied()
+        .try_fold(Decimal::default(), add_decimal)?;
+    let bond = mul_decimal(reserved, Decimal::from("31"))?;
+    token::issue_to(
+        &mut runtime,
+        &core(),
+        HolderRef::from(&fixture.hosts[0].1),
+        bond,
+    )
+    .await??;
+    for (i, (_, signer)) in fixture.hosts.iter().enumerate() {
+        staking::add_stake(&mut runtime, signer, if i == 0 { bond } else { reserved }).await??;
+        for file in &fixture.agreements {
+            api::join_agreement(&mut runtime, signer, file).await??;
+        }
+    }
+
+    let mut issue_height = 0;
+    if last_replica {
+        // An active file can reach one host through compulsory removals even
+        // though a voluntary exit below minimum replication is forbidden.
+        for (peer, signer) in &fixture.hosts[1..] {
+            for file in &fixture.agreements[..33] {
+                api::create_challenge_for_agreement(
+                    &mut runtime,
+                    signer,
+                    file,
+                    *peer,
+                    issue_height,
+                    valid_seed_field(1).bytes.to_vec(),
+                )
+                .await??;
+            }
+            issue_height += 2016;
+            at_height(&mut runtime, issue_height).await?;
+            // Drain both bounded workers before constructing the target deadline.
+            for _ in 0..8 {
+                let expired = api::expire_challenges(&mut runtime, &core(), issue_height).await?;
+                let settled = api::settle_expired_challenges(&mut runtime, &core()).await??;
+                if expired == 0 && settled == 0 {
+                    break;
+                }
+            }
+            assert!(!api::has_storage_obligations(&mut runtime, *peer).await?);
+        }
+    }
+    let deadline = issue_height + 2016;
+    let mut hosts: Vec<_> = fixture.hosts.iter().map(|(id, _)| *id).collect();
+    if last_replica {
+        hosts.truncate(1);
+    }
+    let mut groups = Vec::new();
+    for (i, file) in fixture.agreements.iter().enumerate() {
+        let weight = api::get_agreement(&mut runtime, file)
+            .await?
+            .unwrap()
+            .storage_weight;
+        groups.push((weight, hosts.len(), hosts.clone()));
+        if i < 33 {
+            fixture.challenge(&mut runtime, i, issue_height).await?;
+        }
+    }
+
+    let mut oracle = Oracle::default();
+    at_height(&mut runtime, deadline).await?;
+    oracle.accrue_for(&mut runtime, &groups).await?;
+    assert_eq!(
+        api::expire_challenges(&mut runtime, &core(), deadline).await?,
+        32
+    );
+    let active = api::get_active_challenges(&mut runtime).await?;
+    assert_eq!(active.len(), 1);
+    assert_eq!(
+        api::settle_expired_challenges(&mut runtime, &core()).await??,
+        32
+    );
+    let bond_after = staking::get_stake(&mut runtime, &hosts[0].to_string())
+        .await?
+        .unwrap()
+        .stake;
+    assert!(bond_after >= reserved);
+
+    // All 33 missed the same deadline, including the challenge the worker has
+    // yet to visit. Host zero still earns its full share on the unchallenged file.
+    for (_, count, earning) in &mut groups[..33] {
+        *count -= 1;
+        earning.remove(0);
+    }
+    at_height(&mut runtime, deadline + 1).await?;
+    oracle.accrue_for(&mut runtime, &groups).await?;
+    assert!(!api::is_node_in_agreement(&mut runtime, &active[0].agreement_id, hosts[0]).await?);
+    assert!(api::is_node_in_agreement(&mut runtime, &fixture.agreements[33], hosts[0]).await?);
+    for (i, host) in hosts.iter().take(2).enumerate() {
+        oracle
+            .claim(&mut runtime, *host, &fixture.hosts[i].1)
+            .await?;
+    }
+    assert_eq!(
+        api::expire_challenges(&mut runtime, &core(), deadline + 1).await?,
+        1
+    );
+    assert_eq!(
+        api::settle_expired_challenges(&mut runtime, &core()).await??,
+        1
+    );
+    at_height(&mut runtime, deadline + 2).await?;
+    oracle.accrue_for(&mut runtime, &groups).await?;
+    for (i, host) in hosts.iter().enumerate() {
+        oracle
+            .claim(&mut runtime, *host, &fixture.hosts[i].1)
+            .await?;
+    }
+    Ok(())
 }
 
 #[tokio::test]
