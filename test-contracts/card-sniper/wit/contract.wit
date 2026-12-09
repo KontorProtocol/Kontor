@@ -1,0 +1,27 @@
+package root:component;
+
+/// Test fixture for card-machine: a wrapper that tries to buy a card and learn
+/// which one it is inside a single call.
+world root {
+  include kontor:built-in/built-in;
+  use kontor:built-in/context.{view-context, proc-context, contract};
+  use kontor:built-in/context-types.{contract-address};
+  use kontor:built-in/error.{error};
+
+  export init: func(ctx: borrow<proc-context>) -> contract;
+
+  /// Buy, reveal, and fail unless the card is `wanted`. A failure rolls the
+  /// purchase back, so this would be a free retry if the reveal could succeed.
+  export snipe: func(
+    ctx: borrow<proc-context>,
+    machine: contract-address,
+    wanted: string
+  ) -> result<string, error>;
+
+  /// Buy, attempt the reveal, and keep the purchase whatever happens. Returns
+  /// the ticket id.
+  export buy-and-try-reveal: func(
+    ctx: borrow<proc-context>,
+    machine: contract-address
+  ) -> result<string, error>;
+}
