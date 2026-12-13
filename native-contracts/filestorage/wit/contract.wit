@@ -141,8 +141,6 @@ world root {
     node-id: u64
   ) -> decimal;
 
-  export is-bond-cleanup-pending: func(ctx: borrow<view-context>, node-id: u64) -> bool;
-
   export get-agreement-nodes: func(
     ctx: borrow<view-context>,
     agreement-id: string
@@ -178,7 +176,8 @@ world root {
     current-height: u64
   ) -> u64;
 
-  // Bounded penalty/cleanup work; all nested effects are atomic with this call.
+  // Returns the number of penalties applied. Exhausting a bond writes off
+  // the remaining obligations without charging another penalty.
   export settle-expired-challenges: func(ctx: borrow<core-context>) -> result<u64, error>;
 
   export generate-challenges-for-block: func(

@@ -117,15 +117,6 @@ fn ensure_no_storage_obligations(signer: &Signer) -> Result<(), Error> {
     Ok(())
 }
 
-fn ensure_no_bond_cleanup(signer: &Signer) -> Result<(), Error> {
-    if let HolderRef::SignerId(id) = signer.into()
-        && filestorage::is_bond_cleanup_pending(id)
-    {
-        return Err(Error::Message("bond cleanup pending".to_string()));
-    }
-    Ok(())
-}
-
 impl Guest for Staking {
     fn slash(ctx: &CoreContext, node_id: u64, amount: Decimal) -> Result<SlashResult, Error> {
         if amount < Decimal::default() {
@@ -255,7 +246,6 @@ impl Guest for Staking {
         ed25519_pubkey: Vec<u8>,
         stake_amount: Decimal,
     ) -> Result<ValidatorInfo, Error> {
-        ensure_no_bond_cleanup(&ctx.signer())?;
         if ed25519_pubkey.len() != 32 {
             return Err(Error::Message(
                 "expected 32-byte ed25519 pubkey".to_string(),
@@ -345,7 +335,6 @@ impl Guest for Staking {
     }
 
     fn add_stake(ctx: &ProcContext, amount: Decimal) -> Result<StakeInfo, Error> {
-        ensure_no_bond_cleanup(&ctx.signer())?;
         if amount <= 0u64.try_into().unwrap() {
             return Err(Error::Message("amount must be positive".to_string()));
         }
