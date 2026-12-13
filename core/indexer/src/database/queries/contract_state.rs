@@ -23,6 +23,8 @@
 //! `[P, subtree_end(P))` — an index seek, not a `LIKE`/`REGEXP` scan — and a child key
 //! is recovered with [`next_element`].
 //!
+#[cfg(test)]
+mod read_tests;
 mod storage_footprint_v1;
 mod storage_state_v1;
 mod storage_v1;
@@ -31,6 +33,7 @@ pub(crate) use storage_state_v1::state_callbacks;
 pub(crate) use storage_v1::{key_callbacks, point_callbacks, row_callbacks};
 
 use std::mem::take;
+use std::sync::{Mutex, PoisonError};
 
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use libsql::{Connection, Row, Rows, Statement, Value, de::from_row, params};
@@ -38,6 +41,49 @@ use stdlib::{next_element, subtree_end};
 
 use super::Error;
 use crate::database::types::ContractStateRow;
+
+// SQLite retains bound blobs after reset. One page covers small keys and records.
+const MAX_CACHED_BINDING_BYTES: usize = 4096;
+
+struct PreparedRead {
+    conn: Connection,
+    sql: &'static str,
+    idle: Mutex<Option<Statement>>,
+}
+
+impl PreparedRead {
+    fn new(conn: &Connection, sql: &'static str) -> Self {
+        Self {
+            conn: conn.clone(),
+            sql,
+            idle: Mutex::default(),
+        }
+    }
+
+    async fn checkout(&self) -> libsql::Result<Statement> {
+        // Cloned callbacks can overlap. Never share a live cursor or hold a lock across an await.
+        let idle = self
+            .idle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        match idle {
+            Some(statement) => Ok(statement),
+            None => self.conn.prepare(self.sql).await,
+        }
+    }
+
+    // Only successful reads return here, after all Row and Rows handles have been dropped.
+    fn recycle(&self, statement: Statement, path_len: usize) {
+        if path_len <= MAX_CACHED_BINDING_BYTES {
+            statement.reset();
+            self.idle
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .replace(statement);
+        }
+    }
+}
 
 enum LiveProjection {
     Keys,
@@ -345,24 +391,26 @@ pub struct RowDeposit {
     pub deposited_gas: u64,
 }
 
-/// The deposit on a path's current LIVE row, or `None` if the path has no live row
-/// (never set, or its latest version is a tombstone) OR that row carries no deposit
-/// (Core/exempt). A lean point read (latest-by-height via `idx_contract_state_lookup`,
-/// `LIMIT 1`) — the displaced-row read the footprint cache does before an overwrite,
-/// cheaper than the `ROW_NUMBER` window of `get_latest_contract_state`.
+const LIVE_DEPOSIT: &str = "SELECT s.depositor, s.deposited_gas, s.deleted FROM current_contract_state c \
+             CROSS JOIN contract_state s ON s.contract_id = c.contract_id AND s.height = c.height AND s.path = c.path \
+             WHERE c.contract_id = :c AND c.path = :p";
+
+/// The current live row's deposit, if any. Core writes and tombstones carry none.
 pub async fn latest_live_deposit(
     conn: &Connection,
     contract_id: u64,
     path: &[u8],
 ) -> Result<Option<RowDeposit>, Error> {
-    let mut rows = conn
+    let rows = conn
         .query(
-            "SELECT s.depositor, s.deposited_gas, s.deleted FROM current_contract_state c \
-             CROSS JOIN contract_state s ON s.contract_id = c.contract_id AND s.height = c.height AND s.path = c.path \
-             WHERE c.contract_id = :c AND c.path = :p",
+            LIVE_DEPOSIT,
             libsql::named_params! { ":c": contract_id, ":p": Value::Blob(path.to_vec()) },
         )
         .await?;
+    read_deposit(rows).await
+}
+
+async fn read_deposit(mut rows: Rows) -> Result<Option<RowDeposit>, Error> {
     Ok(match rows.next().await? {
         // live row (not a tombstone) that carries a deposit
         Some(r) if !r.get::<bool>(2)? => {
@@ -377,6 +425,11 @@ pub async fn latest_live_deposit(
         _ => None,
     })
 }
+
+const POINT_METADATA: &str =
+    "SELECT height, size FROM current_contract_state WHERE contract_id = ? AND path = ?";
+const SELECTED_VALUE: &str =
+    "SELECT value FROM contract_state WHERE contract_id = ? AND height = ? AND path = ?";
 
 struct BudgetedStorageValue {
     contract_id: u64,
@@ -401,6 +454,16 @@ impl BudgetedStorageValue {
             path,
         })
     }
+
+    async fn read(self, statement: &mut Statement) -> Result<Vec<u8>, Error> {
+        let bytes = statement
+            .query_row(params![self.contract_id, self.height, self.path])
+            .await?
+            .get::<Vec<u8>>(0)?;
+        #[cfg(test)]
+        traversal_probe::copied_value(bytes.len());
+        Ok(bytes)
+    }
 }
 
 struct StorageValueReader {
@@ -421,21 +484,12 @@ impl StorageValueReader {
     async fn read(&mut self, value: BudgetedStorageValue) -> Result<Vec<u8>, Error> {
         let mut statement = match self.query.take() {
             Some(statement) => statement,
-            None => {
-                self.conn
-                    .prepare("SELECT value FROM contract_state WHERE contract_id = ? AND height = ? AND path = ?")
-                    .await?
-            }
+            None => self.conn.prepare(SELECTED_VALUE).await?,
         };
-        let bytes = statement
-            .query_row(params![value.contract_id, value.height, value.path])
-            .await?
-            .get::<Vec<u8>>(0)?;
+        let bytes = value.read(&mut statement).await?;
         // Release SQLite's value buffer before a contract pauses its scan.
         statement.reset();
         self.query = Some(statement);
-        #[cfg(test)]
-        traversal_probe::copied_value(bytes.len());
         Ok(bytes)
     }
 }
@@ -447,10 +501,7 @@ pub async fn get_latest_contract_state_value(
     path: &[u8],
 ) -> Result<Option<Vec<u8>>, Error> {
     let mut rows = conn
-        .query(
-            "SELECT height, size FROM current_contract_state WHERE contract_id = ? AND path = ?",
-            params![contract_id, path],
-        )
+        .query(POINT_METADATA, params![contract_id, path])
         .await?;
 
     let Some(row) = rows.next().await? else {

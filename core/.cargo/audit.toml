@@ -53,8 +53,8 @@ ignore = [
     "RUSTSEC-2026-0530", # Parent-side NSEC zone cut denial proof.
     "RUSTSEC-2026-0531", # Child-side NSEC/NSEC3 accepted for parent DS proof.
     "RUSTSEC-2026-0532", # Parent-side NSEC3 zone cut denial proof.
-    # Rechecked on 2026-11-20 across core, node, consensus-first and the four
-    # first/second/pulley graphs: hickory-proto enables futures-io/std/tokio,
+    # Rechecked on 2026-11-20 across core, node, consensus-first and both
+    # Pulley proof graphs. hickory-proto enables futures-io/std/tokio,
     # hickory-resolver enables system-config/tokio, with no DNSSEC features.
     # These distinct validation advisories are unreachable in those graphs.
     # Reassess if DNSSEC is enabled; remove with the patched >=0.26.2 upgrade.
@@ -89,11 +89,8 @@ ignore = [
     # 0.56. Its PRUNE unknown-topic backoff fix is backported in
     # core/vendor/libp2p-gossipsub and selected by the five current network
     # graphs. cargo-audit matches the version rather than patched local code.
-    # The same audit policy also scans frozen first/second proof locks, which
-    # still name the unpatched registry crate but are not current build inputs.
-    # This exception is not a claim those archived inputs are remediated.
-    # Remove the shared exception when the active Malachite graph resolves a
-    # verified fixed release and historical audits have an archive-only policy.
+    # Remove this exception when the active Malachite graph resolves a
+    # verified fixed release.
     # See core/vendor/libp2p-gossipsub/KONTOR-PATCH.md and upstream PR 6707.
     "RUSTSEC-2026-0534",
 

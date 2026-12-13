@@ -6,13 +6,11 @@ use libsql::{Connection, Error as DriverError, Rows, Statement, Value, params};
 
 #[cfg(test)]
 use super::traversal_probe;
-use super::{Error, LiveProjection, live_paths_scan};
+use super::{Error, LiveProjection, MAX_CACHED_BINDING_BYTES, live_paths_scan};
 use crate::protocol::storage_rows::CursorOwner;
 use crate::protocol::storage_state::{StateCallbacks, StateWrite};
 
 const INSERT_STATE: &str = "INSERT OR REPLACE INTO contract_state (contract_id, height, tx_id, size, path, value, deleted, depositor, deposited_gas) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
-// SQLite retains bound blobs after reset. One page covers small keys and records.
-const MAX_CACHED_BINDING_BYTES: usize = 4096;
 
 struct StateWriter {
     conn: Connection,

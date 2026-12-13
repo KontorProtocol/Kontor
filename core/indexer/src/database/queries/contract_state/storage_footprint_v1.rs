@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-use libsql::Connection;
+use libsql::{Connection, Value, named_params};
 
 use super::{
-    Error, footprint_cache_add, footprint_cache_set, footprint_rebuild_all, latest_live_deposit,
-    live_deposit_gas_sum,
+    Error, LIVE_DEPOSIT, PreparedRead, footprint_cache_add, footprint_cache_set,
+    footprint_rebuild_all, live_deposit_gas_sum, read_deposit,
 };
 use crate::database::queries::{FOOTPRINT_BUILT_KEY, get_meta_u64, set_meta_u64};
 use crate::protocol::storage_footprint::FootprintCallbacks;
@@ -34,14 +34,19 @@ pub(crate) fn footprint_callbacks(conn: &Connection) -> FootprintCallbacks {
             })
         },
         {
-            let conn = conn.clone();
+            let deposit = Arc::new(PreparedRead::new(conn, LIVE_DEPOSIT));
             Arc::new(move |contract_id, path| {
-                let conn = conn.clone();
+                let deposit = deposit.clone();
                 Box::pin(async move {
                     let result: Result<_, Error> = async {
-                        Ok(latest_live_deposit(&conn, contract_id, &path)
-                            .await?
-                            .map(|row| (row.depositor, row.deposited_gas)))
+                        let path_len = path.len();
+                        let statement = deposit.checkout().await?;
+                        let rows = statement
+                            .query(named_params! { ":c": contract_id, ":p": Value::Blob(path) })
+                            .await?;
+                        let row = read_deposit(rows).await?;
+                        deposit.recycle(statement, path_len);
+                        Ok(row.map(|row| (row.depositor, row.deposited_gas)))
                     }
                     .await;
                     result.map_err(|error| error.to_string())

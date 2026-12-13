@@ -11,13 +11,7 @@ fn repository() -> PathBuf {
         .to_owned()
 }
 fn copy_manifests(root: &Path) -> Result<()> {
-    for directory in [
-        "first",
-        "second",
-        "pulley-first",
-        "pulley-second",
-        "consensus-first",
-    ] {
+    for directory in ["pulley-first", "pulley-second", "consensus-first"] {
         let path = Path::new("protocol-bundles").join(directory);
         fs::create_dir_all(root.join(&path))?;
         for name in ["Cargo.toml", "Cargo.lock"] {
@@ -51,7 +45,10 @@ fn prelaunch_executors_share_sources_without_changing_historical_fixtures() -> R
             .values()
             .all(|graph| graph.version.is_none() && graph.revision.is_none())
     );
-    assert_eq!(proof_graphs()["second"].lift_rate, 513);
+    let proof = proof_graphs();
+    assert_eq!(proof["first"].directory, "pulley-first");
+    assert_eq!(proof["second"].directory, "pulley-second");
+    assert_eq!(proof["second"].lift_rate, 513);
     assert_eq!(current_executors()["second"].lift_rate, 512);
     assert_eq!(managed["first"].revision, managed["observer"].revision);
     assert_eq!(managed["first"].version, managed["observer"].version);
@@ -109,7 +106,7 @@ fn retained_root_requires_canonical_spelling_containment_and_exact_inventory() -
 }
 
 #[test]
-fn historical_reservations_and_active_manifest_pins_reject_substitution() -> Result<()> {
+fn retired_versions_and_native_suffixes_stay_reserved_without_archived_files() -> Result<()> {
     let dir = tempdir()?;
     copy_manifests(dir.path())?;
     let graphs = proof_graphs();
@@ -118,6 +115,7 @@ fn historical_reservations_and_active_manifest_pins_reject_substitution() -> Res
         "51.0.0-dev",
         "51.0.0+dev",
         "51.0.0-kontor.1",
+        "51.0.0+kontor.1",
         "51.0.0-kontor.2",
         "51.0.0+kontor.2",
     ] {
@@ -130,6 +128,14 @@ fn historical_reservations_and_active_manifest_pins_reject_substitution() -> Res
                 .contains("reserved Wasmtime")
         );
     }
+    Ok(())
+}
+
+#[test]
+fn active_proof_manifest_pins_reject_substitution() -> Result<()> {
+    let dir = tempdir()?;
+    copy_manifests(dir.path())?;
+    let graphs = proof_graphs();
     for graph in graphs.values() {
         let manifest = dir
             .path()
@@ -150,20 +156,6 @@ fn historical_reservations_and_active_manifest_pins_reject_substitution() -> Res
             );
         }
         fs::write(manifest, original)?;
-    }
-    for label in ["first", "second"] {
-        for name in ["Cargo.toml", "Cargo.lock"] {
-            let path = dir.path().join("protocol-bundles").join(label).join(name);
-            let original = fs::read(&path)?;
-            fs::write(&path, "substituted")?;
-            assert!(
-                verify_reservations(dir.path(), &graphs)
-                    .unwrap_err()
-                    .to_string()
-                    .contains("historical proof inputs changed")
-            );
-            fs::write(path, original)?;
-        }
     }
     Ok(())
 }
