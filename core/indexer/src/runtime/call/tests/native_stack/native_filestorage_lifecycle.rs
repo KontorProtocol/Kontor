@@ -22,9 +22,9 @@ use crate::runtime::{Decimal, Runtime};
 use crate::test_utils::test_runtime_with_engine;
 
 const CASE_ID: &str = "native_filestorage_lifecycle";
-const SAMPLES: [&str; 3] = ["expiry", "penalty", "cleanup"];
+const SAMPLE_FILES: usize = 64;
+const SAMPLES: [&str; 3] = ["expiry", "penalty", "exhaustion"];
 const DUE_HEIGHT: u64 = 2016;
-const WORK_LIMIT: u64 = 32;
 
 fn host_keys() -> Result<Vec<String>> {
     let secp = Secp256k1::new();
@@ -152,41 +152,33 @@ pub(super) async fn run(configuration: &str, process_role: &str) -> Result<JsonV
     for sample in SAMPLES {
         resource_diagnostics::record("fixture_preparation_entry");
         let (mut runtime, _dir, _name) = test_runtime_with_engine(engine.clone()).await?;
-        let file_count = if sample == "cleanup" { 40 } else { 32 };
+        let file_count = SAMPLE_FILES + if sample == "exhaustion" { 8 } else { 0 };
         let fixture = StorageFixture::new(&mut runtime, file_count, &keys).await?;
         let mut collateral = Decimal::default();
         for requirement in &fixture.requirements {
             collateral = add_decimal(collateral, *requirement)?;
         }
-        let first_bond = if sample == "cleanup" {
+        let first_bond = if sample == "exhaustion" {
             collateral
         } else {
             Decimal::from("9000")
         };
         fixture.join(&mut runtime, first_bond).await?;
-        let challenge_count = if sample == "cleanup" { 3 } else { 32 };
+        let challenge_count = if sample == "exhaustion" {
+            8
+        } else {
+            SAMPLE_FILES
+        };
         let mut challenge_ids = Vec::with_capacity(challenge_count);
         for file in 0..challenge_count {
             challenge_ids.push(fixture.challenge(&mut runtime, file, 0).await?);
         }
         at_height(&mut runtime, DUE_HEIGHT).await?;
-        if sample == "penalty" || sample == "cleanup" {
+        if sample == "penalty" || sample == "exhaustion" {
             ensure!(
                 storage_api::expire_challenges(&mut runtime, &core, DUE_HEIGHT).await?
                     == challenge_count as u64,
                 "filestorage setup expiry count changed"
-            );
-        }
-        if sample == "cleanup" {
-            ensure!(
-                storage_api::settle_expired_challenges(&mut runtime, &core).await??
-                    == 3 + WORK_LIMIT,
-                "filestorage cleanup setup budget changed"
-            );
-            ensure!(
-                storage_api::is_bond_cleanup_pending(&mut runtime, fixture.hosts[0].0).await?
-                    && active_agreements(&mut runtime, &fixture).await?.len() == 8,
-                "filestorage bounded cleanup setup changed"
             );
         }
         runtime.set_context(DUE_HEIGHT, None, None, None).await;
@@ -200,7 +192,6 @@ pub(super) async fn run(configuration: &str, process_role: &str) -> Result<JsonV
             .stake;
         let supply_before = token_api::total_supply(&mut runtime).await?;
         let reservation_before = storage_api::get_node_reservation(&mut runtime, node_id).await?;
-        let pending_before = storage_api::is_bond_cleanup_pending(&mut runtime, node_id).await?;
         let obligations_before =
             storage_api::has_storage_obligations(&mut runtime, node_id).await?;
         let active_agreements_before = active_agreements(&mut runtime, &fixture).await?;
@@ -216,28 +207,23 @@ pub(super) async fn run(configuration: &str, process_role: &str) -> Result<JsonV
                 "filestorage penalty fixture would exhaust the bond"
             );
             total
+        } else if sample == "exhaustion" {
+            stake_before
         } else {
             Decimal::default()
         };
         ensure!(
-            memberships_before
-                == if sample == "cleanup" {
-                    8
-                } else {
-                    file_count as u64
-                }
-                && pending_before == (sample == "cleanup")
+            memberships_before == file_count as u64
+                && obligations_before
                 && statuses_before.iter().all(|status| {
                     status.as_str()
                         == if sample == "expiry" {
                             "Active"
-                        } else if sample == "penalty" {
-                            "Expired"
                         } else {
-                            "Settled"
+                            "Expired"
                         }
                 }),
-            "filestorage fixture prestate changed: sample={sample} memberships={memberships_before} pending={pending_before} statuses={statuses_before:?}"
+            "filestorage fixture prestate changed: sample={sample} memberships={memberships_before} statuses={statuses_before:?}"
         );
         resource_diagnostics::record("fixture_preparation_exit");
         for repeat_index in 0..2 {
@@ -285,7 +271,6 @@ pub(super) async fn run(configuration: &str, process_role: &str) -> Result<JsonV
             let supply_after = token_api::total_supply(&mut runtime).await?;
             let reservation_after =
                 storage_api::get_node_reservation(&mut runtime, node_id).await?;
-            let pending_after = storage_api::is_bond_cleanup_pending(&mut runtime, node_id).await?;
             let obligations_after =
                 storage_api::has_storage_obligations(&mut runtime, node_id).await?;
             let active_agreements_after = active_agreements(&mut runtime, &fixture).await?;
@@ -295,35 +280,22 @@ pub(super) async fn run(configuration: &str, process_role: &str) -> Result<JsonV
             let measured_receipts = new_receipts(&conn, receipt_before_id).await?;
             let state_after_sha256 = persistent_digest(&conn).await?;
             resource_diagnostics::record("postcall_observation_exit");
-            let expected_processed = if sample == "cleanup" { 9 } else { WORK_LIMIT };
-            let expected_stake = if sample == "penalty" {
-                sub_decimal(stake_before, penalty_total)?
-            } else {
-                stake_before
-            };
-            let expected_supply = if sample == "penalty" {
-                sub_decimal(supply_before, penalty_total)?
-            } else {
-                supply_before
-            };
+            let expiry = sample == "expiry";
             ensure!(
-                processed == expected_processed
-                    && stake_after == expected_stake
-                    && supply_after == expected_supply
+                (if sample == "exhaustion" {
+                    processed == 3
+                } else {
+                    processed == challenge_count as u64
+                }) && stake_after == sub_decimal(stake_before, penalty_total)?
+                    && supply_after == sub_decimal(supply_before, penalty_total)?
                     && reservation_after
-                        == if sample == "cleanup" {
-                            Decimal::default()
-                        } else {
+                        == if expiry {
                             reservation_before
-                        }
-                    && !pending_after
-                    && obligations_after == (sample != "cleanup" && obligations_before)
-                    && memberships_after
-                        == if sample == "cleanup" {
-                            0
                         } else {
-                            memberships_before
+                            Decimal::default()
                         }
+                    && obligations_after == expiry
+                    && memberships_after == if expiry { memberships_before } else { 0 }
                     && statuses_after.iter().all(|status| {
                         status.as_str()
                             == if sample == "expiry" {
@@ -366,7 +338,6 @@ pub(super) async fn run(configuration: &str, process_role: &str) -> Result<JsonV
                 "penalty_total": penalty_total.to_string(),
                 "reservation_before": reservation_before.to_string(),
                 "reservation_after": reservation_after.to_string(),
-                "pending_before": pending_before, "pending_after": pending_after,
                 "obligations_before": obligations_before, "obligations_after": obligations_after,
                 "memberships_before": memberships_before, "memberships_after": memberships_after,
             });

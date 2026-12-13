@@ -129,9 +129,7 @@ signer ever reaches these paths.
 
 ## 5. Per-block sequence (extends `run_block_lifecycle`)
 
-Ordering rewards and storage penalties are on main through #552. This branch adds
-storage reward accrual and extends bounded cleanup with reward reweighting, inside
-the same block savepoint. The runtime sequence is:
+Ordering rewards, storage rewards and all due penalties share the block savepoint.
 
 ```
 run_block_lifecycle(block):
@@ -141,8 +139,8 @@ run_block_lifecycle(block):
   staking::distribute_ordering_reward(e.ordering_minted)
   filestorage::accrue_storage_rewards()      // allocate, mint, and escrow eligible share
   record_block_root()
-  expire_challenges(height)                 // at most 32 due challenges
-  filestorage::settle_expired_challenges()   // at most 32 penalties + 32 cleanup steps
+  expire_challenges(height)                 // all challenges due through this height
+  filestorage::settle_expired_challenges()   // apply penalties and redistribute shares
   generate_challenges_for_block(height, hash)
   process_pending_validators(height)
   commit()
@@ -177,11 +175,11 @@ back if block execution fails. Epoch snapshot work remains deferred/unimplemente
   Transactions execute before expiry in the deadline block, so a valid proof included
   in that block is still accepted. The branch implementation settles expired challenges
   through `filestorage::settle_expired_challenges`, calling the staking burn primitive.
-  Proof acceptance checks the execution height against the deadline independently of
-  status: a challenge still marked Active because expiry is backlogged cannot accept a
-  proof in a later block.
-- **Resolution:** memberships are signer-keyed on main (`(agreement_id, signer_id)`), so the
-  prover *is* the staking identity — no side-table (the #452 node_id label is obsolete).
+  Proof verification also checks the execution height independently of status.
+- Each challenge records its signer's enrollment generation. The penalty
+  follows the signer. Only the matching active enrollment loses its slot
+  unless the bond is exhausted. A newer challenge keeps its slot when an
+  older one settles, unless its own prover exhausts their bond.
 - **Amount:** `λ_slash · k_f`, saturating at the offender's remaining stake, with no
   debt for the uncollected remainder (2026-09-08 decision below). λ_slash is
   genesis-class but uncalibrated — model before locking (Decision 1 note). If calibration
@@ -235,23 +233,19 @@ to the ACTIVE validator set, stake-weighted** — not to batch signers.
   with a coordinated fresh genesis; this patch does not reset a deployed network.
   Production upgrade/activation machinery is separate work before history matters.
 
-### 5.4 Loop discipline (post-#489, non-negotiable)
+### 5.4 Block work and failures
 
-- **Bounded work per hook.** Every Phase 0–4 step is O(1) or O(events-this-block); no step
-  may scan a population that grows with chain age (files, agreements, historical
-  challenges). The #489 chain halt was exactly an O(N) core hook; the Step-5 storage payout
-  is deferred *because* its naive form is O(files × nodes) and needs the accumulator.
-- **Expected exhaustion is a successful settlement.** Collect only the remaining bond;
-  settle the unpaid remainder without debt. Pending zero-bond cleanup resolves the
-  account's other obligations without another slash. This is explicit state-machine
-  behavior, not an exception swallowed by the reactor.
-- **Unexpected failures propagate.** Missing bonded accounts, inconsistent reservations,
-  arithmetic errors, or failed token burns must not be converted into a silent skip.
-  The block savepoint rolls back all partial effects. The older blanket skip-and-alert
-  proposal is superseded by these distinctions.
-- Expiry, penalty settlement, and cleanup each have a 32-item budget. Penalties and
-  cleanup have separate budgets so a large exhausted account cannot starve unrelated
-  penalties. Indexed deadline/key order and the FIFO cleanup queue are deterministic.
+Expiry and financial settlement drain the due indexes in deterministic order.
+An exhausted account also closes its outstanding challenges and leaves every
+file it serves. Each removal updates the affected file's survivors. No hook
+walks all historical files or all reward accounts. A large portfolio or many
+coincident deadlines can still produce substantial work in a single block.
+This fresh-genesis implementation has no fixed limit on that work. Establish
+a safe bound before production.
+
+An exhausted account owes no debt. Missing bonded accounts, inconsistent
+reservations, arithmetic errors and failed token burns abort the block and
+roll back all partial effects.
 
 ## 6. Slashing prerequisites — same-changeset requirements
 
@@ -326,7 +320,7 @@ and the membership/status challenge index use ordinary versioned contract storag
 
 Reservations account for capacity in the existing bond; they neither move tokens
 nor reserve the eventual `lambda_slash * k_f` penalty separately. This branch adds
-storage slashing, penalty settlement, and bounded membership cleanup. An expired
+storage slashing, penalty settlement, and immediate membership removal. An expired
 challenge retains its hold until settlement; a settled failure uses the `Settled`
 challenge status. A departed membership releases its reservation only once all of
 its obligations are resolved. Settling an older challenge preserves any newer
@@ -354,8 +348,8 @@ records the rationale and provenance. Implementation must preserve these rules:
   terminal cleanup or ordinary voluntary departure and obligation settlement.
 - Consensus voting power is truncated to whole KOR. A slash leaving less than one
   KOR makes the validator inactive and removes its entire remaining contribution from
-  the active-stake aggregate, while preserving the fractional bond and its storage
-  commitments. This is not zero-bond cleanup. A top-up permits fresh registration;
+  the active-stake aggregate, while preserving the fractional bond and any unrelated storage
+  commitments. A top-up permits fresh registration;
   consensus never accepts a zero-power validator, including at genesis. If this removes
   the last eligible validator, the node follows the existing explicit halt behavior.
 
@@ -375,21 +369,12 @@ spec, same milestone as slashing:
   If the operator also validates, zero stake removes that role through the standard
   status machinery and ends ordering rewards. `Inactive` describes consensus
   participation only: an inactive account can still have bonded, slashable collateral.
-- An exhausted account's **storage memberships are unwound**, even if it never
-  registered a validator: marked defunct in deterministic order (bounded
-  per block — an unwind queue processed N-per-block if needed, not a scan), so its
-  agreements' replication counts reflect reality and its pending challenges resolve as
-  settled failures *without* further slash attempts: the exhausted bond has nothing
-  left to collect.
-- **Re-entry waits for cleanup.** A versioned pending flag blocks deposits, validator
-  registration, and storage joins until the account's old obligations and memberships
-  have been drained. Challenge generation excludes pending accounts. This prevents a
-  top-up from paying old failures or resurrecting memberships midway through cleanup.
-  Afterwards, storage-only operators can bond and join again without validation;
-  validators register again under the ordinary admission rules.
-- Cleanup removes memberships using their existing active index. Agreement activation
-  retains its existing one-way meaning; this slice does not add agreement deactivation
-  or alter the activation-weight accumulator.
+- Exhaustion closes all remaining obligations without further charges, removes
+  all active and pending memberships and releases their holds. The next draw
+  sees the updated membership. A top-up can fund a fresh enrollment without
+  reviving old obligations. Validator registration follows ordinary admission.
+- Activation remains permanent. Survivors earn the new split from the next
+  accrual, including on files other than the one that triggered exhaustion.
 - The `balance ≥ Σ stakes` invariant (§3.3) holds throughout — a slash burns from both the
   holder balance and the stake record in the same call.
 
@@ -461,7 +446,7 @@ The complete v1 set:
    §5.4).
 3. All economic state lives in `contract_state`, therefore inside the SHA256 checkpoint
    hash-chain — `assert_checkpoints_match` is the standing cross-node fork detector.
-4. Per-block work bounded (§5.4). A dynamic value may be a formula **only if** it is O(1)
+4. Production requires bounded per-block work (§5.4). A dynamic value may be a formula **only if** it is O(1)
    per block (accumulators yes, population scans no).
 5. (Phase-2 forward rule, kept here so it is not re-litigated: bond amounts are frozen at
    sign into the batch record and replayed, never recomputed; `r_fee` derives only from
@@ -479,7 +464,7 @@ mainnet gate (merged); creation-fee burn e2e (#460 merged — port its assertion
 
 **Implementation checklist (v1):**
 - **§11.1** on main (#552): `filestorage::settle_expired_challenges()` —
-  indexed expired obligations, saturating penalties, and bounded zero-bond cleanup.
+  indexed expired obligations, saturating penalties, and immediate zero-bond removal.
 - **§11.2** on main: `token::mint_emission()` per §5.1 (pool-holder destination, idempotent per
   height) + the two pool holders (§3.1).
 - **§11.3** on main (#552): `staking::slash(signer_id, amount)` — burn-all, saturating, aggregate-correct
@@ -488,7 +473,7 @@ mainnet gate (merged); creation-fee burn e2e (#460 merged — port its assertion
   (§3.2 rule 3), active-set stake-weighted (§5.3).
 - **§11.5** withdrawal delay and obligation hold on main; penalty settlement on main (#552); epoch snapshot remains (§6).
 - **§11.6** σ_min in `register_validator` (§8).
-- **§11.7** bounded terminal-state unwinding on main (#552); this branch adds reward cutoff and bounded reweighting (§7).
+- **§11.7** terminal-state unwinding and reward redistribution in the deadline block (§7).
 - **§11.8** storage accrual, funded escrow and claims implemented on this branch ([design](design/storage-reward-accounting.md)).
 
 **Explicitly not prerequisites for v1:** the `bonds`
@@ -519,19 +504,10 @@ changes realized inflation relative to full-share minting; the initial weight
 1000 remains subject to preproduction calibration. Claims transfer previously
 funded rewards and do not mint again.
 
-The user also accepted an immediate on-chain cutoff: when a penalty reduces a
-storer's bond to zero, future storage rewards stop. Earlier earned rewards remain
-claimable; bounded membership cleanup may finish later without extending reward
-eligibility. This does not add debt or forfeiture of unclaimed income. Fresh entry
-continues to require completion of cleanup.
-
-Implemented on `feat/storage-reward-accounting`: cached earning weights, exact
-allocated-only funding into filestorage escrow, signer-bound claims, immediate
-exhaustion cutoff, and bounded membership reweighting. See the
-[accounting design](design/storage-reward-accounting.md) for formulas and lifecycle
-checks, and the [investigation](design/storage-rewards-investigation.md) for sources.
-Genesis dilution and stopped slots stay unminted; survivors receive increased
-shares when cleanup removes a slot. Claims preserve fractions across re-entry.
+A missed proof preserves rewards through the deadline. The next accrual
+uses each affected file's new membership. Claims preserve fractions across
+re-entry. The [accounting design](design/storage-reward-accounting.md)
+describes escrow funding, lifecycle ordering and the cost of removals.
 
 ## 13. Validation
 
@@ -549,8 +525,8 @@ shares when cleanup removes a slot. Claims preserve fractions across re-entry.
   eviction or cancellation of obligations; rejected admission until sufficient top-up;
   penalties exceeding the remaining bond; no collection of a settled penalty's unpaid
   remainder after a top-up; and rollback restoring balances, reservations, and settlement
-  status together. The branch tests exercise these transitions, including bounded
-  cleanup, unrelated-penalty progress, and a departed host's reservation release.
+  status together. The branch tests exercise these transitions, including simultaneous
+  exhaustion, unrelated penalties, and a departed host's reservation release.
 - The determinism-simulation suite (`determinism-simulation-testing.md`) targets exactly
   the §5.4/§10 properties; its reindex-equivalence oracle is the Phase-2 gate.
 

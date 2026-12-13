@@ -14,7 +14,6 @@ use alloc::collections::BTreeSet;
 use built_in_types::numbers_types::Integer;
 use stdlib::*;
 
-mod cleanup;
 mod rewards;
 
 import!(
@@ -85,8 +84,6 @@ const COLLATERAL_SCALE: u64 = 1_000_000;
 const LN_10: &str = "2.302585092994045684";
 // Preproduction value; production calibration remains a separate release gate.
 const LAMBDA_SLASH: u64 = 30;
-const SETTLEMENT_WORK_LIMIT: usize = 32;
-
 // ─────────────────────────────────────────────────────────────────
 // STORAGE INDEX MODEL
 //
@@ -164,6 +161,7 @@ struct NodeState {
     pub node_id: u64,
     pub active: bool,
     pub collateral_reserved: bool,
+    pub generation: u64,
 }
 
 #[derive(Clone, Default, Storage)]
@@ -174,42 +172,6 @@ struct RewardAccount {
     // Numerator carried across settlements, in fractions of one token atom
     // with the reward index scale as its fixed denominator.
     pub fractional_remainder: Integer,
-}
-
-#[derive(Clone, Default, Storage)]
-struct RewardReweight {
-    pub agreement_id: String,
-    pub node_id: u64,
-    pub per_host: Integer,
-    pub increase: Integer,
-    pub phase: RewardReweightPhase,
-}
-
-#[derive(Clone, Default, Storage)]
-struct RewardReweightPreparation {
-    pub cursor: Option<u64>,
-    pub eligible_increase: Integer,
-}
-
-#[derive(Clone, Storage)]
-enum RewardReweightPhase {
-    Preparing(RewardReweightPreparation),
-    Applied(Integer),
-}
-
-impl Default for RewardReweightPhase {
-    fn default() -> Self {
-        Self::Preparing(RewardReweightPreparation::default())
-    }
-}
-
-impl RewardReweightPhase {
-    fn applied_at(&self) -> Option<Integer> {
-        match self {
-            Self::Preparing(_) => None,
-            Self::Applied(index) => Some(*index),
-        }
-    }
 }
 
 /// A file registered this block, queued for the per-block frontier fold. Carries
@@ -234,8 +196,6 @@ struct ProtocolState {
     pub memberships: Map<(String, u64), NodeState>,
     pub challenges: Map<String, ChallengeData>,
     pub reservations: Map<u64, Decimal>,
-    pub bond_cleanup_pending: Map<u64, bool>,
-    pub bond_cleanup_queue: Deque<u64>,
     pub total_storage_weight: Decimal,
     pub reward_accounts: Map<u64, RewardAccount>,
     pub reward_weights: Map<String, Integer>,
@@ -243,8 +203,6 @@ struct ProtocolState {
     pub reward_weight: Integer,
     pub reward_remainder: Integer,
     pub last_reward_height: Option<u64>,
-    pub reward_reweight: Option<RewardReweight>,
-    pub reward_reweight_deltas: Map<u64, Integer>,
     /// Dense, append-only array of activated agreements' ids (position 0..len). An
     /// agreement is pushed here exactly when it activates (reaches `min_nodes`);
     /// activation is permanent, so
@@ -295,6 +253,8 @@ struct ProtocolState {
     /// so a file's leaf position in the aggregated ledger tree is stable for life.
     /// Replaces the old lexicographic-`file_id` ordering.
     pub next_ledger_index: u64,
+    // Outstanding penalties still belong to the enrollment that received the challenge.
+    pub challenge_generations: Map<String, u64>,
 }
 
 // `agreement-data`/`challenge-data` are indexed (agreement by `status`; challenge
@@ -357,8 +317,6 @@ impl Guest for Filestorage {
             memberships: Map::default(),
             challenges: Map::default(),
             reservations: Map::default(),
-            bond_cleanup_pending: Map::default(),
-            bond_cleanup_queue: Deque::default(),
             total_storage_weight: OMEGA_GENESIS.try_into().expect("genesis weight fits"),
             active_ids: Deque::default(),
             valid_roots: Deque::default(),
@@ -505,7 +463,6 @@ impl Guest for Filestorage {
         agreement_id: String,
     ) -> Result<JoinAgreementResult, Error> {
         let model = ctx.model();
-        cleanup::ensure_unlocked(&model, &agreement_id)?;
 
         // Membership is keyed on the joining signer's u64 signer_id, so one
         // signer holds at most one slot per agreement (enforced by the dup-check
@@ -514,10 +471,6 @@ impl Guest for Filestorage {
         // undetectable by design. Keying on the signer also makes a failed
         // challenge's `prover_id` resolve to a slashable stake.
         let node_id = require_signer_id(&ctx.signer())?;
-
-        if !bond_eligible(&model, node_id) {
-            return Err(Error::Message("bond cleanup pending".to_string()));
-        }
 
         // Validate agreement exists
         let agreement = model
@@ -539,11 +492,10 @@ impl Guest for Filestorage {
         let membership_key = (agreement_id.clone(), node_id);
 
         // Check if node is already active in agreement
-        if model
-            .memberships()
-            .get(&membership_key)
-            .map(|n| n.active())
-            .unwrap_or(false)
+        let previous = model.memberships().get(&membership_key);
+        if previous
+            .as_ref()
+            .is_some_and(|membership| membership.active())
         {
             return Err(Error::Message(format!(
                 "node {} already in agreement {}",
@@ -568,10 +520,11 @@ impl Guest for Filestorage {
             ));
         }
         let reserved = model.reservations().get(&node_id).unwrap_or_default();
-        let retained = model
-            .memberships()
-            .get(&membership_key)
-            .is_some_and(|m| m.collateral_reserved());
+        let retained = previous.as_ref().is_some_and(|m| m.collateral_reserved());
+        let generation = previous
+            .map_or(0, |m| m.generation())
+            .checked_add(1)
+            .ok_or_else(|| Error::Message("membership generation exhausted".into()))?;
         let next_reserved = if retained {
             reserved
         } else {
@@ -583,12 +536,7 @@ impl Guest for Filestorage {
             ));
         }
         let activated = status == AgreementStatus::Pending
-            && sufficient_replicas(
-                &model,
-                &agreement_id,
-                None,
-                model.min_nodes().saturating_sub(1),
-            );
+            && replica_count(&model, &agreement_id) >= model.min_nodes().saturating_sub(1);
         let next_weight = if activated {
             model
                 .total_storage_weight()
@@ -608,6 +556,7 @@ impl Guest for Filestorage {
                 node_id,
                 active: true,
                 collateral_reserved: true,
+                generation,
             },
         );
 
@@ -634,7 +583,6 @@ impl Guest for Filestorage {
         agreement_id: String,
     ) -> Result<LeaveAgreementResult, Error> {
         let model = ctx.model();
-        cleanup::ensure_unlocked(&model, &agreement_id)?;
 
         // Only the signer that joined can leave its own membership — auth is
         // structural now that the key is the signer's identity.
@@ -675,17 +623,8 @@ impl Guest for Filestorage {
                     "pending agreement holds membership until expiry".into(),
                 ));
             }
-            AgreementStatus::Active if !bond_eligible(&model, node_id) => {
-                // Forced cleanup owns this departure and its reward reweighting.
-                return Err(Error::Message("bond cleanup pending".into()));
-            }
             AgreementStatus::Active
-                if !sufficient_replicas(
-                    &model,
-                    &agreement_id,
-                    Some(node_id),
-                    model.min_nodes(),
-                ) =>
+                if replica_count(&model, &agreement_id) <= model.min_nodes() =>
             {
                 return Err(Error::Message(
                     "departure would violate minimum replication".into(),
@@ -746,13 +685,6 @@ impl Guest for Filestorage {
         ctx.model().reservations().get(&node_id).unwrap_or_default()
     }
 
-    fn is_bond_cleanup_pending(ctx: &ViewContext, node_id: u64) -> bool {
-        ctx.model()
-            .bond_cleanup_pending()
-            .get(&node_id)
-            .unwrap_or(false)
-    }
-
     fn has_storage_obligations(ctx: &ViewContext, node_id: u64) -> bool {
         let model = ctx.model();
         if !model.memberships().by_node_active(node_id, true).is_empty() {
@@ -806,31 +738,30 @@ impl Guest for Filestorage {
     fn expire_challenges(ctx: &CoreContext, current_height: u64) -> u64 {
         let model = ctx.proc_context().model();
 
-        // Ordered scan of the active bucket by deadline; `range(..=h)` early-breaks
-        // at the first not-yet-due challenge and, for the lower bound, would seek
-        // host-side (the bound is the decoded deadline). Snapshot before mutating —
-        // `set_status` moves ids out of the `due` and `status` buckets, and mutating
-        // an index mid-scan would corrupt the lazy iteration.
-        let due: Vec<String> = model
-            .challenges()
-            .due(ChallengeStatus::Active)
-            .range(..=current_height)
-            .keys()
-            .take(SETTLEMENT_WORK_LIMIT)
-            .collect();
-
-        for challenge_id in &due {
-            terminate_challenge(&model, challenge_id, ChallengeStatus::Expired);
+        // Changing status moves the entry out of the deadline index. Always
+        // drop the cursor before mutating its bucket.
+        let mut expired = 0;
+        loop {
+            let next = model
+                .challenges()
+                .due(ChallengeStatus::Active)
+                .range(..=current_height)
+                .keys()
+                .next();
+            let Some(id) = next else { break };
+            terminate_challenge(&model, &id, ChallengeStatus::Expired);
+            expired += 1;
         }
-        due.len() as u64
+        expired
     }
 
     fn settle_expired_challenges(ctx: &CoreContext) -> Result<u64, Error> {
         let proc = ctx.proc_context();
         let model = proc.model();
         let mut processed = 0;
-        // Separate budgets keep a large exhausted account from starving unrelated penalties.
-        for _ in 0..SETTLEMENT_WORK_LIMIT {
+        // Exhausting one bond can settle other due challenges as well.
+        // Re-read the index so none of those can be charged twice.
+        loop {
             let challenge_id = [
                 ChallengeStatus::Expired,
                 ChallengeStatus::Failed,
@@ -852,69 +783,35 @@ impl Guest for Filestorage {
                 .expect("indexed challenge exists");
             let agreement_id = challenge.agreement_id();
             let node_id = challenge.prover_id();
-            if !model.bond_cleanup_pending().get(&node_id).unwrap_or(false) {
-                let required = model
-                    .agreements()
-                    .get(&agreement_id)
-                    .expect("challenge agreement exists")
-                    .required_collateral();
-                let result = staking::slash(
-                    ctx.core_signer(),
-                    node_id,
-                    required.mul(LAMBDA_SLASH.try_into()?)?,
-                )?;
-                if result.remaining == Decimal::default() {
-                    rewards::stop(&model, node_id)?;
-                    model.bond_cleanup_pending().set(&node_id, true);
-                    model.bond_cleanup_queue().push_back(node_id);
-                }
-            }
+            let generation = model
+                .challenge_generations()
+                .get(&id)
+                .ok_or_else(|| Error::Validation("missing challenge enrollment".into()))?;
+            let required = model
+                .agreements()
+                .get(&agreement_id)
+                .expect("challenge agreement exists")
+                .required_collateral();
+            let result = staking::slash(
+                ctx.core_signer(),
+                node_id,
+                required.mul(LAMBDA_SLASH.try_into()?)?,
+            )?;
             terminate_challenge(&model, &id, ChallengeStatus::Settled);
-            release_unused_reservation(&model, &agreement_id, node_id)?;
-            processed += 1;
-        }
-        for _ in 0..SETTLEMENT_WORK_LIMIT {
-            if cleanup::step(&model)? {
-                processed += 1;
-                continue;
-            }
-            let Some(node_id) = model.bond_cleanup_queue().get(0) else {
-                break;
-            };
-            // Drain obligations before allowing another deposit. Otherwise a
-            // later top-up could pay old failures or resurrect old memberships.
-            let challenge_id = [
-                ChallengeStatus::Active,
-                ChallengeStatus::Expired,
-                ChallengeStatus::Failed,
-                ChallengeStatus::Invalid,
-            ]
-            .into_iter()
-            .find_map(|status| {
-                model
-                    .challenges()
-                    .by_prover_status(node_id, status)
-                    .keys()
-                    .next()
-            });
-            if let Some(id) = challenge_id {
-                let challenge = model
-                    .challenges()
-                    .get(&id)
-                    .expect("indexed challenge exists");
-                let agreement_id = challenge.agreement_id();
-                terminate_challenge(&model, &id, ChallengeStatus::Settled);
-                release_unused_reservation(&model, &agreement_id, node_id)?;
-            } else if let Some(key) = model
+            let membership = model
                 .memberships()
-                .by_node_active(node_id, true)
-                .keys()
-                .next()
-            {
-                cleanup::begin_removal(&model, &key.0, node_id)?;
-            } else {
-                model.bond_cleanup_queue().pop_front();
-                model.bond_cleanup_pending().remove(&node_id);
+                .get(&(agreement_id.clone(), node_id))
+                .expect("challenged membership exists");
+            // The penalty follows the signer, but an earlier enrollment's
+            // miss cannot evict a later enrollment while bond remains.
+            let exhausted = result.remaining == Decimal::default();
+            if !exhausted && membership.active() && membership.generation() == generation {
+                membership.set_active(false);
+                rewards::membership_changed(&model, &agreement_id, None, Some(node_id))?;
+            }
+            release_unused_reservation(&model, &agreement_id, node_id)?;
+            if exhausted {
+                exhaust_bond(&model, node_id)?;
             }
             processed += 1;
         }
@@ -1095,7 +992,6 @@ impl Guest for Filestorage {
                 .by_agreement_active(agreement_id.clone(), true)
                 .keys()
                 .map(|(_, node_id)| node_id)
-                .filter(|id| bond_eligible(&model, *id))
                 .collect();
 
             if active_nodes.is_empty() {
@@ -1142,9 +1038,14 @@ impl Guest for Filestorage {
                 deadline_height,
                 status: ChallengeStatus::Active,
             };
-            model
-                .challenges()
-                .set(&challenge.challenge_id, challenge.clone());
+            let generation = model
+                .memberships()
+                .get(&(agreement_id.clone(), prover_id))
+                .expect("selected active membership exists")
+                .generation();
+            if !record_challenge(&model, &challenge, generation) {
+                continue;
+            }
             agreement.set_active_challenge(Some(challenge.challenge_id.clone()));
 
             new_challenges.push(challenge);
@@ -1180,13 +1081,6 @@ impl Guest for Filestorage {
         let model = ctx.model();
 
         // Validate agreement exists and is active
-        if model
-            .bond_cleanup_pending()
-            .get(&prover_id)
-            .unwrap_or(false)
-        {
-            return Err(Error::Message("bond cleanup pending".to_string()));
-        }
         let agreement = model
             .agreements()
             .get(&agreement_id)
@@ -1203,17 +1097,16 @@ impl Guest for Filestorage {
         }
 
         // Validate node is active in agreement (point read of the flat membership).
-        let is_active = model
+        let membership = model
             .memberships()
             .get(&(agreement_id.clone(), prover_id))
-            .map(|n| n.active())
-            .unwrap_or(false);
-        if !is_active {
-            return Err(Error::Message(format!(
-                "Node {} is not active in agreement {}",
-                prover_id, agreement_id
-            )));
-        }
+            .filter(|n| n.active())
+            .ok_or_else(|| {
+                Error::Message(format!(
+                    "Node {} is not active in agreement {}",
+                    prover_id, agreement_id
+                ))
+            })?;
 
         // No active challenge already exists for this agreement — a point read
         // of the co-located `active_challenge`, not a scan.
@@ -1256,9 +1149,9 @@ impl Guest for Filestorage {
             status: ChallengeStatus::Active,
         };
 
-        model
-            .challenges()
-            .set(&challenge.challenge_id, challenge.clone());
+        if !record_challenge(&model, &challenge, membership.generation()) {
+            return Err(Error::Message("challenge already issued".into()));
+        }
         agreement.set_active_challenge(Some(challenge.challenge_id.clone()));
 
         Ok(challenge)
@@ -1319,7 +1212,7 @@ impl Guest for Filestorage {
                 )));
             }
 
-            // The bounded expiry hook may not have reached this still-active row.
+            // Check the deadline even for active challenges issued directly on regtest.
             // Transactions in the deadline block execute before that hook.
             if ctx.block_height() > challenge.deadline_height() {
                 return Err(Error::Message(format!(
@@ -1539,33 +1432,59 @@ fn compute_collateral(
     Ok((weight, required))
 }
 
-fn bond_eligible(model: &ProtocolStateWriteModel<context::ProcStorage>, node_id: u64) -> bool {
-    !model.bond_cleanup_pending().get(&node_id).unwrap_or(false)
-}
-
-fn sufficient_replicas(
-    model: &ProtocolStateWriteModel<context::ProcStorage>,
-    agreement_id: &str,
-    departing: Option<u64>,
-    required: u64,
-) -> bool {
-    if required == 0 {
-        return true;
-    }
-    let mut count = 0u64;
-    for (_, id) in model
+fn replica_count(model: &ProtocolStateWriteModel<context::ProcStorage>, agreement_id: &str) -> u64 {
+    model
         .memberships()
         .by_agreement_active(agreement_id.to_string(), true)
-        .keys()
-    {
-        if Some(id) != departing && bond_eligible(model, id) {
-            count += 1;
-            if count == required {
-                return true;
-            }
+        .len()
+}
+
+fn exhaust_bond(
+    model: &ProtocolStateWriteModel<context::ProcStorage>,
+    node_id: u64,
+) -> Result<(), Error> {
+    // Close even future obligations before a top-up can make the host liable
+    // again. A departed enrollment can still have a hold on one of these.
+    for status in [
+        ChallengeStatus::Active,
+        ChallengeStatus::Expired,
+        ChallengeStatus::Failed,
+        ChallengeStatus::Invalid,
+    ] {
+        loop {
+            let next = model
+                .challenges()
+                .by_prover_status(node_id, status)
+                .keys()
+                .next();
+            let Some(id) = next else { break };
+            let agreement_id = model
+                .challenges()
+                .get(&id)
+                .expect("indexed challenge exists")
+                .agreement_id();
+            terminate_challenge(model, &id, ChallengeStatus::Settled);
+            release_unused_reservation(model, &agreement_id, node_id)?;
         }
     }
-    false
+    let mut rewards = rewards::ExhaustionRewards::new(model);
+    loop {
+        let next = model
+            .memberships()
+            .by_node_active(node_id, true)
+            .keys()
+            .next();
+        let Some(key) = next else { break };
+        model
+            .memberships()
+            .get(&key)
+            .expect("indexed membership exists")
+            .set_active(false);
+        rewards.remove(model, &key.0, node_id)?;
+        release_unused_reservation(model, &key.0, node_id)?;
+    }
+    rewards.finish(model);
+    Ok(())
 }
 
 fn release_unused_reservation(
@@ -1620,6 +1539,24 @@ fn release_unused_reservation(
     Ok(())
 }
 
+fn record_challenge(
+    model: &ProtocolStateWriteModel<context::ProcStorage>,
+    challenge: &ChallengeData,
+    generation: u64,
+) -> bool {
+    // Reusing an ID would overwrite the original obligation after its active slot clears.
+    if model.challenges().get(&challenge.challenge_id).is_some() {
+        return false;
+    }
+    model
+        .challenge_generations()
+        .set(&challenge.challenge_id, generation);
+    model
+        .challenges()
+        .set(&challenge.challenge_id, challenge.clone());
+    true
+}
+
 /// Move a challenge to a terminal status (proven/failed/invalid/expired) and free
 /// its agreement's challenge slot so the agreement can be challenged again. The two
 /// are a unit — a terminal status must always clear the slot — so every caller goes
@@ -1631,6 +1568,11 @@ fn terminate_challenge(
 ) {
     if let Some(challenge) = model.challenges().get(&challenge_id.to_string()) {
         // In-place; the `status`/`due` indexes follow via the get() binding.
+        if matches!(status, ChallengeStatus::Proven | ChallengeStatus::Settled) {
+            model
+                .challenge_generations()
+                .remove(&challenge_id.to_string());
+        }
         challenge.set_status(status);
         if let Some(agreement) = model.agreements().get(&challenge.agreement_id())
             && agreement.active_challenge().as_deref() == Some(challenge_id)

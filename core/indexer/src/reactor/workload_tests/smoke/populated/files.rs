@@ -362,19 +362,19 @@ impl FileWorkload {
         // These field IDs are tied to the pinned native ProtocolState, as in the
         // population oracle. Inactive registrations advance the ledger, not active_ids.
         ensure!(
-            cursor(runtime, contract, 20, 0).await? == 0
-                && cursor(runtime, contract, 20, 1).await?
+            cursor(runtime, contract, 16, 0).await? == 0
+                && cursor(runtime, contract, 16, 1).await?
                     == u64::try_from(self.initial_files.len())?
         );
         ensure!(
-            cursor(runtime, contract, 21, 0).await? == 0
-                && cursor(runtime, contract, 21, 1).await? == u64::try_from(roots.len())?
+            cursor(runtime, contract, 17, 0).await? == 0
+                && cursor(runtime, contract, 17, 1).await? == u64::try_from(roots.len())?
         );
         ensure!(
-            cursor(runtime, contract, 22, 0).await? == settled
-                && cursor(runtime, contract, 22, 1).await? == total
+            cursor(runtime, contract, 18, 0).await? == settled
+                && cursor(runtime, contract, 18, 1).await? == total
         );
-        for (field, count) in [(23, settled), (25, total)] {
+        for (field, count) in [(19, settled), (21, total)] {
             ensure!(
                 stored::<u64>(runtime, contract, &KeyPath::new().push_interned(field)).await?
                     == Some(count)
@@ -382,7 +382,7 @@ impl FileWorkload {
         }
         for expected in &self.agreements[folded..created] {
             let path = KeyPath::new()
-                .push_interned(22)
+                .push_interned(18)
                 .push_interned(2)
                 .push_element(&expected.ledger_index);
             ensure!(
@@ -401,12 +401,12 @@ impl FileWorkload {
         for (index, expected) in roots.iter().enumerate() {
             let index = u64::try_from(index)?;
             let path = KeyPath::new()
-                .push_interned(21)
+                .push_interned(17)
                 .push_interned(2)
                 .push_element(&index);
             ensure!(stored::<Vec<u8>>(runtime, contract, &path).await?.as_ref() == Some(expected));
         }
-        let peaks: Vec<u8> = stored(runtime, contract, &KeyPath::new().push_interned(24))
+        let peaks: Vec<u8> = stored(runtime, contract, &KeyPath::new().push_interned(20))
             .await?
             .context("missing registry frontier")?;
         ensure!(peaks.len().is_multiple_of(32));

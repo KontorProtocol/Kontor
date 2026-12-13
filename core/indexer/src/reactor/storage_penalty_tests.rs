@@ -289,7 +289,7 @@ fn fractional_balances_cannot_enter_consensus_as_zero_power() {
 }
 
 #[tokio::test]
-async fn fractional_last_validator_leaves_consensus_but_keeps_storage_obligations() -> Result<()> {
+async fn fractional_last_validator_leaves_consensus_and_loses_the_missed_file() -> Result<()> {
     let pubkeys: Vec<_> = (0..3).map(|_| random_x_only_pubkey()).collect();
     let validator = GenesisValidator {
         x_only_pubkey: pubkeys[0].clone(),
@@ -326,10 +326,12 @@ async fn fractional_last_validator_leaves_consensus_but_keeps_storage_obligation
         staking::get_staking_info(rt).await?.total_stake,
         Decimal::default()
     );
-    assert!(filestorage::has_storage_obligations(rt, node).await?);
-    assert!(filestorage::is_node_in_agreement(rt, &fixture.agreements[0], node).await?);
-    assert!(!filestorage::is_bond_cleanup_pending(rt, node).await?);
-    assert_eq!(filestorage::get_node_reservation(rt, node).await?, required);
+    assert!(!filestorage::has_storage_obligations(rt, node).await?);
+    assert!(!filestorage::is_node_in_agreement(rt, &fixture.agreements[0], node).await?);
+    assert_eq!(
+        filestorage::get_node_reservation(rt, node).await?,
+        Decimal::default()
+    );
     assert_eq!(
         filestorage::get_challenge(rt, &challenge)
             .await?

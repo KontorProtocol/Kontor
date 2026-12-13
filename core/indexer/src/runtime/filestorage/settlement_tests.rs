@@ -1,7 +1,9 @@
-use anyhow::Result;
-use indexer_types::BlockRow;
+use anyhow::{Context, Result};
+use indexer_types::{BlockRow, deserialize};
 use kontor_crypto::api::prepare_file;
+use stdlib::KeyPath;
 
+use super::address;
 use super::api::{self, ChallengeStatus};
 use crate::database::queries::insert_block;
 use crate::protocol::v1::types::field_element_to_bytes;
@@ -13,9 +15,11 @@ use crate::runtime::wit::Signer;
 use crate::runtime::wit::kontor::built_in::context::HolderRef;
 use crate::runtime::{Decimal, Error, RawFileDescriptor, Runtime};
 use crate::test_utils::{
-    make_descriptor, new_mock_block_hash, por_single_file_proof_bytes, test_runtime,
-    valid_seed_field,
+    LUCKY_HASH_50000, lucky_hash, make_descriptor, new_mock_block_hash,
+    por_single_file_proof_bytes, test_runtime, valid_seed_field,
 };
+
+const OTHER_FILES: usize = 64;
 
 pub(crate) async fn at_height(runtime: &mut Runtime, height: u64) -> Result<()> {
     insert_block(
@@ -37,9 +41,134 @@ pub(crate) struct StorageFixture {
     pub requirements: Vec<Decimal>,
 }
 
+// The private binding has no public WIT accessor. Field 22 is ProtocolState.challenge_generations.
+async fn challenge_generation(runtime: &Runtime, challenge: &str) -> Result<Option<u64>> {
+    let contract = runtime
+        .storage
+        .contract_id(&address())
+        .await?
+        .context("missing filestorage")?;
+    let path = KeyPath::new().push_interned(22).push(challenge);
+    runtime
+        .storage
+        .get(u64::MAX, contract, &path)
+        .await?
+        .map(|bytes| deserialize(&bytes))
+        .transpose()
+}
+
 #[tokio::test]
-async fn proof_deadline_is_enforced_while_bounded_expiry_leaves_the_challenge_active() -> Result<()>
-{
+async fn challenges_keep_their_enrollment_across_rejoin_settlement_and_rollback() -> Result<()> {
+    let (mut runtime, _dir, _name) = test_runtime().await?;
+    let pubkeys: Vec<_> = (0..4).map(|_| random_x_only_pubkey()).collect();
+    let fixture = StorageFixture::new(&mut runtime, 1, &pubkeys).await?;
+    fixture.join(&mut runtime, Decimal::from("1000")).await?;
+    let (id, signer) = &fixture.hosts[0];
+    let file = &fixture.agreements[0];
+    let core = Signer::Core(Box::new(Signer::Nobody));
+    let old = fixture.challenge(&mut runtime, 0, 0).await?;
+    assert_eq!(challenge_generation(&runtime, &old).await?, Some(1));
+    for depart_again in [false, true] {
+        runtime.storage.savepoint().await?;
+        api::leave_agreement(&mut runtime, signer, file).await??;
+        api::join_agreement(&mut runtime, signer, file).await??;
+        at_height(&mut runtime, 2016).await?;
+        assert_eq!(api::expire_challenges(&mut runtime, &core, 2016).await?, 1);
+        assert_eq!(challenge_generation(&runtime, &old).await?, Some(1));
+        let duplicate = api::create_challenge_for_agreement(
+            &mut runtime,
+            signer,
+            file,
+            *id,
+            0,
+            valid_seed_field(1).bytes.to_vec(),
+        )
+        .await?;
+        assert_eq!(
+            duplicate.unwrap_err(),
+            Error::Message("challenge already issued".into())
+        );
+        let new = fixture.challenge(&mut runtime, 0, 2016).await?;
+        assert_eq!(challenge_generation(&runtime, &new).await?, Some(2));
+        if depart_again {
+            api::leave_agreement(&mut runtime, signer, file).await??;
+        }
+        api::settle_expired_challenges(&mut runtime, &core).await??;
+        assert_eq!(challenge_generation(&runtime, &old).await?, None);
+        assert_eq!(challenge_generation(&runtime, &new).await?, Some(2));
+        assert_eq!(
+            api::is_node_in_agreement(&mut runtime, file, *id).await?,
+            !depart_again
+        );
+        assert_eq!(
+            api::get_node_reservation(&mut runtime, *id).await?,
+            fixture.requirements[0]
+        );
+        if depart_again {
+            at_height(&mut runtime, 4032).await?;
+            assert_eq!(api::expire_challenges(&mut runtime, &core, 4032).await?, 1);
+            api::settle_expired_challenges(&mut runtime, &core).await??;
+            assert_eq!(challenge_generation(&runtime, &new).await?, None);
+            assert_eq!(
+                api::get_node_reservation(&mut runtime, *id).await?,
+                Decimal::default()
+            );
+        }
+        runtime.storage.rollback().await?;
+        runtime.set_context(0, None, None, None).await;
+        assert_eq!(challenge_generation(&runtime, &old).await?, Some(1));
+        assert_eq!(challenge_generation(&runtime, &new).await?, None);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn block_draw_records_the_selected_enrollment_and_preserves_an_existing_id() -> Result<()> {
+    let (mut runtime, _dir, _name) = test_runtime().await?;
+    let pubkeys: Vec<_> = (0..4).map(|_| random_x_only_pubkey()).collect();
+    let fixture = StorageFixture::new(&mut runtime, 1, &pubkeys).await?;
+    fixture.join(&mut runtime, Decimal::from("1000")).await?;
+    let file = &fixture.agreements[0];
+    for (_, host) in &fixture.hosts {
+        api::leave_agreement(&mut runtime, host, file).await??;
+        api::join_agreement(&mut runtime, host, file).await??;
+    }
+    let core = Signer::Core(Box::new(Signer::Nobody));
+    let hash = lucky_hash(LUCKY_HASH_50000);
+    at_height(&mut runtime, 50000).await?;
+    let draws =
+        api::generate_challenges_for_block(&mut runtime, &core, 50000, hash.to_vec()).await?;
+    let [draw] = draws.as_slice() else {
+        panic!("expected a single challenge")
+    };
+    assert_eq!(
+        challenge_generation(&runtime, &draw.challenge_id).await?,
+        Some(2)
+    );
+    at_height(&mut runtime, draw.deadline_height).await?;
+    assert_eq!(
+        api::expire_challenges(&mut runtime, &core, draw.deadline_height).await?,
+        1
+    );
+    let repeated =
+        api::generate_challenges_for_block(&mut runtime, &core, 50000, hash.to_vec()).await?;
+    assert!(repeated.is_empty());
+    assert_eq!(
+        api::get_challenge(&mut runtime, &draw.challenge_id)
+            .await?
+            .unwrap()
+            .status,
+        ChallengeStatus::Expired
+    );
+    assert_eq!(
+        challenge_generation(&runtime, &draw.challenge_id).await?,
+        Some(2)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn proofs_are_inclusive_and_every_due_challenge_expires_at_the_deadline() -> Result<()> {
     let (mut runtime, _dir, _name) = test_runtime().await?;
     let pubkeys: Vec<_> = (0..3).map(|_| random_x_only_pubkey()).collect();
     let mut fixture = StorageFixture::new(&mut runtime, 0, &pubkeys).await?;
@@ -59,7 +188,7 @@ async fn proof_deadline_is_enforced_while_bounded_expiry_leaves_the_challenge_ac
         .await??
         .agreement_id;
     fixture.agreements.push(target.clone());
-    for i in 0..32 {
+    for i in 0..OTHER_FILES {
         let id = api::create_agreement(
             &mut runtime,
             &fixture.hosts[0].1,
@@ -114,19 +243,18 @@ async fn proof_deadline_is_enforced_while_bounded_expiry_leaves_the_challenge_ac
             .verified_count,
             1
         );
+        assert_eq!(
+            challenge_generation(&runtime, &challenge.challenge_id).await?,
+            None
+        );
         runtime.storage.rollback().await?;
+        assert_eq!(
+            challenge_generation(&runtime, &challenge.challenge_id).await?,
+            Some(1)
+        );
     }
-    assert_eq!(
-        api::expire_challenges(&mut runtime, &core, challenge.deadline_height).await?,
-        32
-    );
-    assert_eq!(
-        api::get_challenge(&mut runtime, &challenge.challenge_id)
-            .await?
-            .unwrap()
-            .status,
-        ChallengeStatus::Active
-    );
+    // Independently reject a late proof even if the lifecycle hook hasn't run.
+    runtime.storage.savepoint().await?;
     at_height(&mut runtime, challenge.deadline_height + 1).await?;
     let reservation = api::get_node_reservation(&mut runtime, *node).await?;
     assert_eq!(
@@ -153,12 +281,20 @@ async fn proof_deadline_is_enforced_while_bounded_expiry_leaves_the_challenge_ac
         api::get_node_reservation(&mut runtime, *node).await?,
         reservation
     );
+    runtime.storage.rollback().await?;
+    runtime
+        .set_context(challenge.deadline_height, None, None, None)
+        .await;
     assert_eq!(
-        api::expire_challenges(&mut runtime, &core, challenge.deadline_height + 1).await?,
-        1
+        api::expire_challenges(&mut runtime, &core, challenge.deadline_height).await?,
+        fixture.agreements.len() as u64
     );
+    assert!(api::get_active_challenges(&mut runtime).await?.is_empty());
     api::settle_expired_challenges(&mut runtime, &core).await??;
-    api::settle_expired_challenges(&mut runtime, &core).await??;
+    assert_eq!(
+        api::settle_expired_challenges(&mut runtime, &core).await??,
+        0
+    );
     assert_eq!(
         api::get_challenge(&mut runtime, &challenge.challenge_id)
             .await?
@@ -274,8 +410,7 @@ impl StorageFixture {
 }
 
 #[tokio::test]
-async fn partial_shortfall_retains_service_and_settlement_preserves_a_new_challenge() -> Result<()>
-{
+async fn a_partial_slash_ejects_only_the_missed_file_and_preserves_a_new_challenge() -> Result<()> {
     let (mut runtime, _dir, _name) = test_runtime().await?;
     let pubkeys: Vec<_> = (0..4).map(|_| random_x_only_pubkey()).collect();
     let fixture = StorageFixture::new(&mut runtime, 2, &pubkeys).await?;
@@ -288,7 +423,17 @@ async fn partial_shortfall_retains_service_and_settlement_preserves_a_new_challe
     let (id, signer) = &fixture.hosts[0];
     let old = fixture.challenge(&mut runtime, 0, 0).await?;
     api::expire_challenges(&mut runtime, &core, 2016).await?;
-    let new = fixture.challenge(&mut runtime, 0, 2016).await?;
+    let (survivor, peer) = &fixture.hosts[1];
+    let new = api::create_challenge_for_agreement(
+        &mut runtime,
+        peer,
+        &fixture.agreements[0],
+        *survivor,
+        2016,
+        valid_seed_field(2).bytes.to_vec(),
+    )
+    .await??
+    .challenge_id;
     let reserved = api::get_node_reservation(&mut runtime, *id).await?;
     let supply = token::total_supply(&mut runtime).await?;
     let previous = runtime.start_usage();
@@ -342,18 +487,14 @@ async fn partial_shortfall_retains_service_and_settlement_preserves_a_new_challe
     );
     assert_eq!(
         api::get_node_reservation(&mut runtime, *id).await?,
-        reserved
+        fixture.requirements[1]
     );
-    assert!(reserved > remainder);
+    assert!(fixture.requirements[1] > remainder);
+    assert!(!api::is_node_in_agreement(&mut runtime, &fixture.agreements[0], *id).await?);
     assert!(api::is_node_in_agreement(&mut runtime, &fixture.agreements[1], *id).await?);
     assert_eq!(
         api::settle_expired_challenges(&mut runtime, &core).await??,
         0
-    );
-    api::leave_agreement(&mut runtime, signer, &fixture.agreements[0]).await??;
-    assert_eq!(
-        api::get_node_reservation(&mut runtime, *id).await?,
-        reserved
     );
     assert_eq!(
         api::join_agreement(&mut runtime, signer, &fixture.agreements[0]).await?,
@@ -378,27 +519,85 @@ async fn partial_shortfall_retains_service_and_settlement_preserves_a_new_challe
 }
 
 #[tokio::test]
-async fn exhaustion_cleanup_is_bounded_blocks_reentry_and_writes_off_old_obligations() -> Result<()>
+async fn an_old_miss_can_exhaust_a_rejoined_host_and_release_a_departed_files_hold() -> Result<()> {
+    let (mut runtime, _dir, _name) = test_runtime().await?;
+    let keys: Vec<_> = (0..4).map(|_| random_x_only_pubkey()).collect();
+    let fixture = StorageFixture::new(&mut runtime, 2, &keys).await?;
+    let bond = add_decimal(fixture.requirements[0], fixture.requirements[1])?;
+    fixture.join(&mut runtime, bond).await?;
+    let (node, signer) = &fixture.hosts[0];
+    let [rejoined, departed] = fixture.agreements.as_slice() else {
+        unreachable!()
+    };
+    let old = fixture.challenge(&mut runtime, 0, 0).await?;
+    let future = fixture.challenge(&mut runtime, 1, 1).await?;
+    api::leave_agreement(&mut runtime, signer, rejoined).await??;
+    api::join_agreement(&mut runtime, signer, rejoined).await??;
+    api::leave_agreement(&mut runtime, signer, departed).await??;
+    assert_eq!(api::get_node_reservation(&mut runtime, *node).await?, bond);
+    let core = Signer::Core(Box::new(Signer::Nobody));
+    at_height(&mut runtime, 2016).await?;
+    assert_eq!(api::expire_challenges(&mut runtime, &core, 2016).await?, 1);
+    let before = token::total_supply(&mut runtime).await?;
+    assert_eq!(
+        api::settle_expired_challenges(&mut runtime, &core).await??,
+        1
+    );
+    assert_eq!(
+        sub_decimal(before, token::total_supply(&mut runtime).await?)?,
+        bond
+    );
+    assert!(!api::is_node_in_agreement(&mut runtime, rejoined, *node).await?);
+    assert!(!api::has_storage_obligations(&mut runtime, *node).await?);
+    assert_eq!(
+        api::get_node_reservation(&mut runtime, *node).await?,
+        Decimal::default()
+    );
+    for id in [old, future] {
+        assert_eq!(challenge_generation(&runtime, &id).await?, None);
+        assert_eq!(
+            api::get_challenge(&mut runtime, &id).await?.unwrap().status,
+            ChallengeStatus::Settled
+        );
+    }
+    at_height(&mut runtime, 2017).await?;
+    staking::add_stake(&mut runtime, signer, bond).await??;
+    api::join_agreement(&mut runtime, signer, departed).await??;
+    assert_eq!(api::expire_challenges(&mut runtime, &core, 2017).await?, 0);
+    assert_eq!(
+        api::settle_expired_challenges(&mut runtime, &core).await??,
+        0
+    );
+    assert_eq!(
+        api::get_node_reservation(&mut runtime, *node).await?,
+        fixture.requirements[1]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn exhaustion_removes_every_membership_and_writes_off_outstanding_obligations() -> Result<()>
 {
     let (mut runtime, _dir, _name) = test_runtime().await?;
     let pubkeys: Vec<_> = (0..4).map(|_| random_x_only_pubkey()).collect();
-    let fixture = StorageFixture::new(&mut runtime, 40, &pubkeys).await?;
+    let last_file = OTHER_FILES + 7;
+    let fixture = StorageFixture::new(&mut runtime, last_file + 1, &pubkeys).await?;
     let mut bond = Decimal::default();
     for requirement in &fixture.requirements {
         bond = add_decimal(bond, *requirement)?;
     }
     fixture.join(&mut runtime, bond).await?;
     let mut challenges = Vec::new();
-    for file in 0..3 {
+    let missed_files = 8;
+    for file in 0..missed_files {
         challenges.push(fixture.challenge(&mut runtime, file, 0).await?);
     }
-    let future = fixture.challenge(&mut runtime, 3, 2000).await?;
+    let future = fixture.challenge(&mut runtime, missed_files, 2000).await?;
     let (id, signer) = &fixture.hosts[0];
     let core = Signer::Core(Box::new(Signer::Nobody));
     at_height(&mut runtime, 2016).await?;
     runtime.storage.savepoint().await?;
-    // This pending file stays in the active membership index until the bounded
-    // cleanup reaches it. Create it late enough that the activation window is open.
+    // Include an enrollment still inside its activation window.
     let pending = api::create_agreement(
         &mut runtime,
         signer,
@@ -420,9 +619,22 @@ async fn exhaustion_cleanup_is_bounded_blocks_reentry_and_writes_off_old_obligat
     api::join_agreement(&mut runtime, signer, &pending).await??;
     api::join_agreement(&mut runtime, &fixture.hosts[2].1, &pending).await??;
     api::expire_challenges(&mut runtime, &core, 2016).await?;
-    let processed = api::settle_expired_challenges(&mut runtime, &core).await??;
-    assert!(processed > 0 && processed <= 64);
-    assert!(api::is_bond_cleanup_pending(&mut runtime, *id).await?);
+    let before = token::total_supply(&mut runtime).await?;
+    // The pending enrollment adds enough bond for four full penalties.
+    // The fifth collects the remainder and closes all other obligations.
+    assert_eq!(
+        api::settle_expired_challenges(&mut runtime, &core).await??,
+        5
+    );
+    assert_eq!(
+        sub_decimal(before, token::total_supply(&mut runtime).await?)?,
+        add_decimal(bond, required)?
+    );
+    assert_eq!(
+        api::settle_expired_challenges(&mut runtime, &core).await??,
+        0
+    );
+    assert!(!api::has_storage_obligations(&mut runtime, *id).await?);
     assert_eq!(
         staking::get_stake(&mut runtime, &id.to_string())
             .await?
@@ -430,45 +642,37 @@ async fn exhaustion_cleanup_is_bounded_blocks_reentry_and_writes_off_old_obligat
             .stake,
         Decimal::default()
     );
-    assert_eq!(
-        staking::add_stake(&mut runtime, signer, Decimal::from("100")).await?,
-        Err(Error::Message("bond cleanup pending".into()))
-    );
-    assert_eq!(
-        staking::register_validator(&mut runtime, signer, vec![9; 32], Decimal::from("100"))
-            .await?,
-        Err(Error::Message("bond cleanup pending".into()))
-    );
-    assert!(api::is_node_in_agreement(&mut runtime, &pending, *id).await?);
+    assert!(!api::is_node_in_agreement(&mut runtime, &pending, *id).await?);
     assert!(
         !api::join_agreement(&mut runtime, &fixture.hosts[3].1, &pending)
             .await??
             .activated
     );
 
-    assert!(api::is_node_in_agreement(&mut runtime, &fixture.agreements[39], *id).await?);
-    assert_eq!(
-        api::leave_agreement(&mut runtime, signer, &fixture.agreements[39]).await?,
-        Err(Error::Message("bond cleanup pending".into()))
-    );
+    assert!(!api::is_node_in_agreement(&mut runtime, &fixture.agreements[last_file], *id).await?);
     let other = api::create_challenge_for_agreement(
         &mut runtime,
         &fixture.hosts[1].1,
-        &fixture.agreements[39],
+        &fixture.agreements[last_file],
         fixture.hosts[1].0,
         0,
         valid_seed_field(2).bytes.to_vec(),
     )
     .await??;
     assert_eq!(
-        api::leave_agreement(&mut runtime, &fixture.hosts[1].1, &fixture.agreements[39]).await?,
+        api::leave_agreement(
+            &mut runtime,
+            &fixture.hosts[1].1,
+            &fixture.agreements[last_file]
+        )
+        .await?,
         Err(Error::Message(
             "departure would violate minimum replication".into()
         ))
     );
     let replacement = StorageFixture::new(&mut runtime, 0, &[random_x_only_pubkey()]).await?;
     let replacement = &replacement.hosts[0].1;
-    let replacement_bond = add_decimal(required, fixture.requirements[39])?;
+    let replacement_bond = add_decimal(required, fixture.requirements[last_file])?;
     staking::add_stake(&mut runtime, replacement, replacement_bond).await??;
     assert!(
         api::join_agreement(&mut runtime, replacement, &pending)
@@ -476,11 +680,16 @@ async fn exhaustion_cleanup_is_bounded_blocks_reentry_and_writes_off_old_obligat
             .activated
     );
     assert!(
-        !api::join_agreement(&mut runtime, replacement, &fixture.agreements[39])
+        !api::join_agreement(&mut runtime, replacement, &fixture.agreements[last_file])
             .await??
             .activated
     );
-    api::leave_agreement(&mut runtime, &fixture.hosts[1].1, &fixture.agreements[39]).await??;
+    api::leave_agreement(
+        &mut runtime,
+        &fixture.hosts[1].1,
+        &fixture.agreements[last_file],
+    )
+    .await??;
     assert_eq!(
         api::get_node_reservation(&mut runtime, fixture.hosts[1].0).await?,
         bond
@@ -496,7 +705,7 @@ async fn exhaustion_cleanup_is_bounded_blocks_reentry_and_writes_off_old_obligat
     );
     assert_eq!(
         api::get_node_reservation(&mut runtime, fixture.hosts[1].0).await?,
-        sub_decimal(bond, fixture.requirements[39])?
+        sub_decimal(bond, fixture.requirements[last_file])?
     );
     assert_eq!(
         staking::get_stake(&mut runtime, &fixture.hosts[1].0.to_string())
@@ -505,16 +714,16 @@ async fn exhaustion_cleanup_is_bounded_blocks_reentry_and_writes_off_old_obligat
             .stake,
         sub_decimal(
             Decimal::from("1000"),
-            mul_decimal(fixture.requirements[39], Decimal::from("30"))?
+            mul_decimal(fixture.requirements[last_file], Decimal::from("30"))?
         )?
     );
-    assert!(!api::is_bond_cleanup_pending(&mut runtime, *id).await?);
     assert!(!api::has_storage_obligations(&mut runtime, *id).await?);
     assert_eq!(
         api::get_node_reservation(&mut runtime, *id).await?,
         Decimal::default()
     );
     for challenge in challenges.iter().chain([&future]) {
+        assert_eq!(challenge_generation(&runtime, challenge).await?, None);
         assert_eq!(
             api::get_challenge(&mut runtime, challenge)
                 .await?
@@ -527,7 +736,7 @@ async fn exhaustion_cleanup_is_bounded_blocks_reentry_and_writes_off_old_obligat
         assert!(!api::is_node_in_agreement(&mut runtime, agreement, *id).await?);
         assert_eq!(
             api::is_node_in_agreement(&mut runtime, agreement, fixture.hosts[1].0).await?,
-            index != 39
+            index != last_file
         );
     }
     staking::add_stake(&mut runtime, signer, Decimal::from("100")).await??;
@@ -548,8 +757,8 @@ async fn exhaustion_cleanup_is_bounded_blocks_reentry_and_writes_off_old_obligat
         fixture.requirements[0]
     );
     runtime.storage.rollback().await?;
-    assert!(!api::is_bond_cleanup_pending(&mut runtime, *id).await?);
     assert_eq!(api::get_node_reservation(&mut runtime, *id).await?, bond);
+    assert_eq!(challenge_generation(&runtime, &future).await?, Some(1));
     assert_eq!(
         api::get_challenge(&mut runtime, &future)
             .await?

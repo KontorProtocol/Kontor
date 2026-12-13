@@ -1,10 +1,99 @@
 # Storage reward cost measurements
 
+## Combining host updates on bond exhaustion
+
+On 2026-12-13, the same release benchmark ran against the immediate settlement
+contract at `60aa4fb2` and the aggregated version at `61a95d34`. Both used
+the benchmark from `61a95d34` with fixed host keys. Each time is
+the median of ten full block hooks on Linux ARM64. Builds shared the machine,
+so small timing differences can reflect load. Get and Set count storage host
+calls per hook.
+
+| Hosts per file | Files | Misses | Bonds exhausted | Before (ms) | After (ms) | Get | Set |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 3 | 1 | 1 | 0 | 8.0 | 8.1 | 86 → 86 | 53 → 53 |
+| 130 | 1 | 1 | 0 | 45.0 | 45.4 | 848 → 848 | 688 → 688 |
+| 3 | 129 | 129 | 0 | 657.4 | 666.3 | 8,918 → 8,918 | 5,557 → 5,557 |
+| 3 | 256 | 256 | 0 | 1,326.0 | 1,302.1 | 17,681 → 17,681 | 11,018 → 11,018 |
+| 3 | 128 | 2 | 2 | 452.1 | 251.3 | 7,144 → 3,326 | 5,303 → 2,125 |
+| 3 | 1,024 | 1 | 1 | 1,792.5 | 986.8 | 30,781 → 12,362 | 23,585 → 8,238 |
+| 13 | 1,024 | 1 | 1 | 4,660.9 | 1,128.4 | 92,221 → 12,402 | 74,785 → 8,278 |
+
+Only exhaustion uses the cache. The two largest portfolios reuse the
+same hosts on every file, so their accounts fit in memory throughout.
+The contract still visits each affected membership and recalculates each
+file's split. With less overlap, it can save fewer writes.
+
+The benchmark prints `REWARD_STATE` after the last timed hook for each
+scenario. Each digest covers live paths, values, sizes, depositors and
+deposited gas, ordered by path. The three contracts are filestorage,
+staking and token. Write history and checkpoint order are outside this
+comparison. The separate mixed-roster regression uses 132 hosts across
+65 files and checks rewards and funding against an eager integer model
+after the cache fills.
+
+### Comparing settlement from the same state
+
+Setup uses paid joins. Across the seven fixtures the aggregate gas used by
+`join-agreement` increased by less than 0.06% in each. In the first case
+it went from 4,436 to 4,437 gas. Fees burn tokens, so the supply used to
+calculate the next emission already differs before settlement. Independent
+runs therefore produced different token and filestorage digests. The
+pre-hook supply differences matched the extra fees in every case.
+
+A separate local comparison prepared each fixture with the original
+contract, ran the hook, rolled back to the savepoint, then changed only
+the filestorage Wasm in the test database and invalidated the component
+cache before rerunning the hook. All 21 live-state digests matched across
+the seven fixtures. This comparison isolates the effect of the hook.
+
+## Immediate settlement at the proof deadline
+
+Measured on 2026-12-13 on Linux ARM64 with a release build. The ignored
+`penalty_lifecycle_costs` test times the V1 end-of-block hook with profiling
+enabled. Each row repeats the same deadline ten times using a savepoint.
+Fixture construction, user transactions, verification and rollback are
+outside the timer. The hook includes emission, expiry, settlement, the next
+challenge draw and validator processing. A concurrent build shared the machine.
+The last three columns count storage host calls during a single hook.
+
+| Hosts per file | Files | Misses | Bonds exhausted | Median (ms) | Range (ms) | Get | Set | Delete |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 3 | 1 | 1 | 0 | 8.2 | 8.1 to 8.7 | 86 | 53 | 19 |
+| 130 | 1 | 1 | 0 | 47.8 | 45.8 to 58.1 | 848 | 688 | 19 |
+| 3 | 129 | 129 | 0 | 1,042.2 | 689.7 to 1,083.8 | 8,918 | 5,557 | 1,683 |
+| 3 | 256 | 256 | 0 | 1,359.8 | 1,326.7 to 1,487.5 | 17,681 | 11,018 | 3,334 |
+| 3 | 128 | 2 | 2 | 690.0 | 515.5 to 702.9 | 7,144 | 5,303 | 545 |
+| 3 | 1,024 | 1 | 1 | 1,800.6 | 1,786.2 to 1,827.2 | 30,781 | 23,585 | 2,067 |
+| 13 | 1,024 | 1 | 1 | 4,739.7 | 4,610.7 to 5,081.3 | 92,221 | 74,785 | 2,067 |
+
+Every host joined every file. With bond remaining, one host missed all the
+listed challenges on distinct files. For exhaustion, each affected host
+started the deadline with one atom of bond and missed one challenge. This
+forces removal across the entire portfolio. The two exhausted hosts exercise
+overlapping removals on the same files.
+
+Increasing the roster from three to thirteen for 1,024 files added 51,200
+Set calls, five per extra survivor per file. All files share the same roster,
+which maximizes opportunities to reuse accounts.
+
+The fixtures concentrate work in one block. Production qualification still
+needs a bound on work per block. These earlier measurements motivated the
+account aggregation experiment above.
+
+To reproduce the deadline cases, run this ignored test from `core`.
+
+```sh
+cargo test --locked --release -p indexer --lib penalty_lifecycle_costs -- --ignored --nocapture --test-threads=1
+```
+
+## Historical storage measurements
+
 Measured on 2026-09-10 with the refactored #554 contracts and #556 numeric
-foundation, using the existing composite numeric storage. The opt-in indexer test
-`reward_costs_across_membership_and_file_counts` recreates the fixture, checks
-payouts, and completes exhaustion cleanup for each scenario. It is ignored during
-ordinary CI so this measurement does not lengthen the normal suite.
+foundation, using the existing composite numeric storage. The version of
+`reward_costs_across_membership_and_file_counts` at the time checked payouts
+and ran the staged cleanup to completion. The current test uses immediate
+settlement.
 
 These are single local release-mode runs, with compiled contracts cached and an
 in-process database. Timing includes instrumentation and ordinary procedure fee
