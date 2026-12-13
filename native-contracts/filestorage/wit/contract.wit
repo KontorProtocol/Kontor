@@ -16,6 +16,12 @@ world root {
   export claim-rewards: func(ctx: borrow<proc-context>) -> result<decimal, error>;
   export reward-balance: func(ctx: borrow<view-context>, node-id: u64) -> result<decimal, error>;
 
+  record portfolio {
+    reserved-base: decimal,
+    active-files: u64,
+    storage-collateral-required: decimal,
+  }
+
   record node-info {
     node-id: u64,
     active: bool,
@@ -135,6 +141,12 @@ world root {
     ctx: borrow<view-context>,
     node-id: u64
   ) -> bool;
+
+  // The base includes pending and challenge-only holds. Only active service earns a discount.
+  export get-host-portfolio: func(
+    ctx: borrow<view-context>,
+    node-id: u64
+  ) -> result<portfolio, error>;
 
   export get-node-reservation: func(
     ctx: borrow<view-context>,

@@ -84,6 +84,7 @@ const COLLATERAL_SCALE: u64 = 1_000_000;
 const LN_10: &str = "2.302585092994045684";
 // Preproduction value; production calibration remains a separate release gate.
 const LAMBDA_SLASH: u64 = 30;
+const PORTFOLIO_PREMIUM: u64 = 30;
 // ─────────────────────────────────────────────────────────────────
 // STORAGE INDEX MODEL
 //
@@ -255,6 +256,8 @@ struct ProtocolState {
     pub next_ledger_index: u64,
     // Outstanding penalties still belong to the enrollment that received the challenge.
     pub challenge_generations: Map<String, u64>,
+    // by_node_active also includes pending and expired reservations.
+    pub active_file_counts: Map<u64, u64>,
 }
 
 // `agreement-data`/`challenge-data` are indexed (agreement by `status`; challenge
@@ -568,6 +571,17 @@ impl Guest for Filestorage {
             // Append to the dense active array (activation is one-way, so this is the
             // only place it grows). Gives generate_challenges O(1) ordinal access.
             model.active_ids().push_back(agreement_id.clone());
+
+            // Only the activation join changes the status of all three memberships.
+            for (_, member) in model
+                .memberships()
+                .by_agreement_active(agreement_id.clone(), true)
+                .keys()
+            {
+                start_service(&model, member)?;
+            }
+        } else if status == AgreementStatus::Active {
+            start_service(&model, node_id)?;
         }
 
         rewards::membership_changed(&model, &agreement_id, Some(node_id), None)?;
@@ -630,7 +644,8 @@ impl Guest for Filestorage {
                     "departure would violate minimum replication".into(),
                 ));
             }
-            _ => {}
+            AgreementStatus::Active => stop_service(&model, node_id)?,
+            AgreementStatus::Expired => {}
         }
 
         // Mark node as inactive in place (kept as a row; the framework moves it to
@@ -680,6 +695,17 @@ impl Guest for Filestorage {
     // ─────────────────────────────────────────────────────────────────
     // Challenge Management
     // ─────────────────────────────────────────────────────────────────
+
+    fn get_host_portfolio(ctx: &ViewContext, node_id: u64) -> Result<Portfolio, Error> {
+        let model = ctx.model();
+        let reserved_base = model.reservations().get(&node_id).unwrap_or_default();
+        let active_files = model.active_file_counts().get(&node_id).unwrap_or_default();
+        Ok(Portfolio {
+            reserved_base,
+            active_files,
+            storage_collateral_required: collateral_floor(reserved_base, active_files)?,
+        })
+    }
 
     fn get_node_reservation(ctx: &ViewContext, node_id: u64) -> Decimal {
         ctx.model().reservations().get(&node_id).unwrap_or_default()
@@ -807,6 +833,7 @@ impl Guest for Filestorage {
             let exhausted = result.remaining == Decimal::default();
             if !exhausted && membership.active() && membership.generation() == generation {
                 membership.set_active(false);
+                stop_service(&model, node_id)?;
                 rewards::membership_changed(&model, &agreement_id, None, Some(node_id))?;
             }
             release_unused_reservation(&model, &agreement_id, node_id)?;
@@ -1432,6 +1459,49 @@ fn compute_collateral(
     Ok((weight, required))
 }
 
+fn collateral_floor(base: Decimal, active_files: u64) -> Result<Decimal, Error> {
+    if base == Decimal::default() {
+        return Ok(base);
+    }
+    // Quantize the multiplier before applying it once to the distinct base sum.
+    let count: Decimal = active_files.max(1).try_into()?;
+    let log = count.add(2u64.try_into()?)?.log10()?.mul(LN_10.into())?;
+    let premium: Decimal = PORTFOLIO_PREMIUM.try_into()?;
+    base.mul(premium.div(log)?.add(1u64.try_into()?)?)
+}
+
+fn start_service(
+    model: &ProtocolStateWriteModel<context::ProcStorage>,
+    node_id: u64,
+) -> Result<(), Error> {
+    let counts = model.active_file_counts();
+    let next = counts
+        .get(&node_id)
+        .unwrap_or_default()
+        .checked_add(1)
+        .ok_or_else(|| Error::Validation("active file count overflow".into()))?;
+    counts.set(&node_id, next);
+    Ok(())
+}
+
+fn stop_service(
+    model: &ProtocolStateWriteModel<context::ProcStorage>,
+    node_id: u64,
+) -> Result<(), Error> {
+    let counts = model.active_file_counts();
+    let next = counts
+        .get(&node_id)
+        .unwrap_or_default()
+        .checked_sub(1)
+        .ok_or_else(|| Error::Validation("active file count underflow".into()))?;
+    if next == 0 {
+        counts.remove(&node_id);
+    } else {
+        counts.set(&node_id, next);
+    }
+    Ok(())
+}
+
 fn replica_count(model: &ProtocolStateWriteModel<context::ProcStorage>, agreement_id: &str) -> u64 {
     model
         .memberships()
@@ -1483,6 +1553,7 @@ fn exhaust_bond(
         rewards.remove(model, &key.0, node_id)?;
         release_unused_reservation(model, &key.0, node_id)?;
     }
+    model.active_file_counts().remove(&node_id);
     rewards.finish(model);
     Ok(())
 }
