@@ -404,10 +404,8 @@ read/write tradeoff is measured.
   support for that pair does not require a multi-sort attribute.
 - General predicate/query-planner DSL: equality/status buckets plus typed ranges
   cover these requests. Keep query selection explicit and metered.
-- An index predicate that reads another map: challenge generation filters members
-  against `bond_cleanup_pending`. A generated index over `NodeState` cannot stay
-  correct when another map changes unless it maintains cross-record dependencies.
-  This is a lifecycle/selection design problem, not a small attribute addition.
+- An index predicate that reads another map would require tracking cross-record
+  dependencies. Host eligibility now follows the membership's own active flag.
 - Paginating full consensus-set construction or per-file reward reweighting:
   these operations need the complete relevant population for their current
   semantics. Page APIs do not make that work disappear.

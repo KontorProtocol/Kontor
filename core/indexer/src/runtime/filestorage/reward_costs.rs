@@ -7,6 +7,7 @@ use serde_json::json;
 
 use super::api;
 use super::settlement_tests::{StorageFixture, at_height};
+use crate::protocol::v1::lifecycle::run_block_lifecycle;
 use crate::reg_tester::random_x_only_pubkey;
 use crate::runtime::costs::snapshot;
 use crate::runtime::fuel::FuelGauge;
@@ -15,7 +16,7 @@ use crate::runtime::staking::api as staking;
 use crate::runtime::token::api as token;
 use crate::runtime::wit::Signer;
 use crate::runtime::{Decimal, Runtime};
-use crate::test_utils::test_runtime;
+use crate::test_utils::{test_runtime, valid_seed_field};
 
 async fn measured<T>(
     runtime: &mut Runtime,
@@ -176,6 +177,81 @@ async fn conditional_challenge_index_costs() -> Result<()> {
             snapshot(&runtime, &format!("challenges_settled_{cycle}"), files).await?;
             runtime.storage.rollback().await?;
             runtime.set_context(1, None, None, None).await;
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "manual whole lifecycle timing for concurrent misses and exhausted portfolios"]
+async fn penalty_lifecycle_costs() -> Result<()> {
+    let core = Signer::Core(Box::new(Signer::Nobody));
+    for (members, files, misses, exhausted) in [
+        (3, 1, 1, 0),
+        (130, 1, 1, 0),
+        (3, 129, 129, 0),
+        (3, 256, 256, 0),
+        (3, 128, 2, 2),
+        (3, 1024, 1, 1),
+        (13, 1024, 1, 1),
+    ] {
+        let (mut runtime, _dir, _name) = test_runtime().await?;
+        let keys: Vec<_> = (0..members).map(|_| random_x_only_pubkey()).collect();
+        let fixture = StorageFixture::new(&mut runtime, files, &keys).await?;
+        let bond = Decimal::from("9000");
+        fixture.join(&mut runtime, bond).await?;
+        // Seal the registry in a prior block to isolate deadline work.
+        api::record_block_root(&mut runtime, &core).await??;
+        at_height(&mut runtime, 2).await?;
+        let mut challenges = Vec::new();
+        for index in 0..misses {
+            let (node, signer) = &fixture.hosts[if exhausted == 0 { 0 } else { index }];
+            if exhausted != 0 {
+                let initial = if index == 0 {
+                    bond
+                } else {
+                    Decimal::from("1000")
+                };
+                staking::slash(
+                    &mut runtime,
+                    &core,
+                    *node,
+                    sub_decimal(initial, Decimal::from("0.000000000000000001"))?,
+                )
+                .await??;
+            }
+            let challenge = api::create_challenge_for_agreement(
+                &mut runtime,
+                signer,
+                &fixture.agreements[index],
+                *node,
+                2,
+                valid_seed_field(1).bytes.to_vec(),
+            )
+            .await??;
+            challenges.push(challenge.challenge_id);
+        }
+        at_height(&mut runtime, 2018).await?;
+        let operation = format!("lifecycle_misses_{misses}_exhausted_{exhausted}");
+        for _ in 0..10 {
+            runtime.storage.savepoint().await?;
+            measured(&mut runtime, &operation, members, files, async |rt| {
+                run_block_lifecycle(rt, 2018, [17; 32]).await
+            })
+            .await?;
+            for id in &challenges {
+                ensure!(
+                    api::get_challenge(&mut runtime, id).await?.unwrap().status
+                        == api::ChallengeStatus::Settled
+                );
+            }
+            for (node, _) in &fixture.hosts[..exhausted] {
+                ensure!(!api::has_storage_obligations(&mut runtime, *node).await?);
+                ensure!(
+                    api::get_node_reservation(&mut runtime, *node).await? == Decimal::default()
+                );
+            }
+            runtime.storage.rollback().await?;
         }
     }
     Ok(())

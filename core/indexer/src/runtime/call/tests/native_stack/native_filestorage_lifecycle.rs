@@ -23,7 +23,7 @@ use crate::test_utils::test_runtime_with_engine;
 
 const CASE_ID: &str = "native_filestorage_lifecycle";
 const SAMPLE_FILES: usize = 64;
-const SAMPLES: [&str; 3] = ["expiry", "penalty", "cleanup"];
+const SAMPLES: [&str; 3] = ["expiry", "penalty", "exhaustion"];
 const DUE_HEIGHT: u64 = 2016;
 
 fn host_keys() -> Result<Vec<String>> {
@@ -152,25 +152,29 @@ pub(super) async fn run(configuration: &str, process_role: &str) -> Result<JsonV
     for sample in SAMPLES {
         resource_diagnostics::record("fixture_preparation_entry");
         let (mut runtime, _dir, _name) = test_runtime_with_engine(engine.clone()).await?;
-        let file_count = SAMPLE_FILES + if sample == "cleanup" { 8 } else { 0 };
+        let file_count = SAMPLE_FILES + if sample == "exhaustion" { 8 } else { 0 };
         let fixture = StorageFixture::new(&mut runtime, file_count, &keys).await?;
         let mut collateral = Decimal::default();
         for requirement in &fixture.requirements {
             collateral = add_decimal(collateral, *requirement)?;
         }
-        let first_bond = if sample == "cleanup" {
+        let first_bond = if sample == "exhaustion" {
             collateral
         } else {
             Decimal::from("9000")
         };
         fixture.join(&mut runtime, first_bond).await?;
-        let challenge_count = if sample == "cleanup" { 8 } else { SAMPLE_FILES };
+        let challenge_count = if sample == "exhaustion" {
+            8
+        } else {
+            SAMPLE_FILES
+        };
         let mut challenge_ids = Vec::with_capacity(challenge_count);
         for file in 0..challenge_count {
             challenge_ids.push(fixture.challenge(&mut runtime, file, 0).await?);
         }
         at_height(&mut runtime, DUE_HEIGHT).await?;
-        if sample == "penalty" || sample == "cleanup" {
+        if sample == "penalty" || sample == "exhaustion" {
             ensure!(
                 storage_api::expire_challenges(&mut runtime, &core, DUE_HEIGHT).await?
                     == challenge_count as u64,
@@ -203,7 +207,7 @@ pub(super) async fn run(configuration: &str, process_role: &str) -> Result<JsonV
                 "filestorage penalty fixture would exhaust the bond"
             );
             total
-        } else if sample == "cleanup" {
+        } else if sample == "exhaustion" {
             stake_before
         } else {
             Decimal::default()
@@ -278,8 +282,8 @@ pub(super) async fn run(configuration: &str, process_role: &str) -> Result<JsonV
             resource_diagnostics::record("postcall_observation_exit");
             let expiry = sample == "expiry";
             ensure!(
-                (if sample == "cleanup" {
-                    processed > 0 && processed < challenge_count as u64
+                (if sample == "exhaustion" {
+                    processed == 3
                 } else {
                     processed == challenge_count as u64
                 }) && stake_after == sub_decimal(stake_before, penalty_total)?

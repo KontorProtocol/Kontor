@@ -1211,7 +1211,7 @@ impl Guest for Filestorage {
                 )));
             }
 
-            // The bounded expiry hook may not have reached this still-active row.
+            // Check the deadline even for active challenges issued directly on regtest.
             // Transactions in the deadline block execute before that hook.
             if ctx.block_height() > challenge.deadline_height() {
                 return Err(Error::Message(format!(

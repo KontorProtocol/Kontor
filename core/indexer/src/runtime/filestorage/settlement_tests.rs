@@ -519,6 +519,63 @@ async fn a_partial_slash_ejects_only_the_missed_file_and_preserves_a_new_challen
 }
 
 #[tokio::test]
+async fn an_old_miss_can_exhaust_a_rejoined_host_and_release_a_departed_files_hold() -> Result<()> {
+    let (mut runtime, _dir, _name) = test_runtime().await?;
+    let keys: Vec<_> = (0..4).map(|_| random_x_only_pubkey()).collect();
+    let fixture = StorageFixture::new(&mut runtime, 2, &keys).await?;
+    let bond = add_decimal(fixture.requirements[0], fixture.requirements[1])?;
+    fixture.join(&mut runtime, bond).await?;
+    let (node, signer) = &fixture.hosts[0];
+    let [rejoined, departed] = fixture.agreements.as_slice() else {
+        unreachable!()
+    };
+    let old = fixture.challenge(&mut runtime, 0, 0).await?;
+    let future = fixture.challenge(&mut runtime, 1, 1).await?;
+    api::leave_agreement(&mut runtime, signer, rejoined).await??;
+    api::join_agreement(&mut runtime, signer, rejoined).await??;
+    api::leave_agreement(&mut runtime, signer, departed).await??;
+    assert_eq!(api::get_node_reservation(&mut runtime, *node).await?, bond);
+    let core = Signer::Core(Box::new(Signer::Nobody));
+    at_height(&mut runtime, 2016).await?;
+    assert_eq!(api::expire_challenges(&mut runtime, &core, 2016).await?, 1);
+    let before = token::total_supply(&mut runtime).await?;
+    assert_eq!(
+        api::settle_expired_challenges(&mut runtime, &core).await??,
+        1
+    );
+    assert_eq!(
+        sub_decimal(before, token::total_supply(&mut runtime).await?)?,
+        bond
+    );
+    assert!(!api::is_node_in_agreement(&mut runtime, rejoined, *node).await?);
+    assert!(!api::has_storage_obligations(&mut runtime, *node).await?);
+    assert_eq!(
+        api::get_node_reservation(&mut runtime, *node).await?,
+        Decimal::default()
+    );
+    for id in [old, future] {
+        assert_eq!(challenge_generation(&runtime, &id).await?, None);
+        assert_eq!(
+            api::get_challenge(&mut runtime, &id).await?.unwrap().status,
+            ChallengeStatus::Settled
+        );
+    }
+    at_height(&mut runtime, 2017).await?;
+    staking::add_stake(&mut runtime, signer, bond).await??;
+    api::join_agreement(&mut runtime, signer, departed).await??;
+    assert_eq!(api::expire_challenges(&mut runtime, &core, 2017).await?, 0);
+    assert_eq!(
+        api::settle_expired_challenges(&mut runtime, &core).await??,
+        0
+    );
+    assert_eq!(
+        api::get_node_reservation(&mut runtime, *node).await?,
+        fixture.requirements[1]
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn exhaustion_removes_every_membership_and_writes_off_outstanding_obligations() -> Result<()>
 {
     let (mut runtime, _dir, _name) = test_runtime().await?;
@@ -562,8 +619,17 @@ async fn exhaustion_removes_every_membership_and_writes_off_outstanding_obligati
     api::join_agreement(&mut runtime, signer, &pending).await??;
     api::join_agreement(&mut runtime, &fixture.hosts[2].1, &pending).await??;
     api::expire_challenges(&mut runtime, &core, 2016).await?;
-    let processed = api::settle_expired_challenges(&mut runtime, &core).await??;
-    assert!(processed > 0 && processed < challenges.len() as u64);
+    let before = token::total_supply(&mut runtime).await?;
+    // The pending enrollment adds enough bond for four full penalties.
+    // The fifth collects the remainder and closes all other obligations.
+    assert_eq!(
+        api::settle_expired_challenges(&mut runtime, &core).await??,
+        5
+    );
+    assert_eq!(
+        sub_decimal(before, token::total_supply(&mut runtime).await?)?,
+        add_decimal(bond, required)?
+    );
     assert_eq!(
         api::settle_expired_challenges(&mut runtime, &core).await??,
         0
