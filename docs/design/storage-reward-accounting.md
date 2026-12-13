@@ -108,6 +108,16 @@ next due penalty after each slash because exhaustion can resolve other
 entries, including future challenges. It returns the number of penalties
 applied. A challenge written off after exhaustion incurs no second slash.
 
+When a bond runs out, the contract caches up to 128 changed accounts while
+removing that host from all its files. The first change to an account settles
+the credit at the current index. Later changes use the same index and apply
+each file's independently rounded share with the usual checked arithmetic.
+On a cache miss at capacity, accounts are written in signer ID order and the
+contract continues in the same call. A reloaded account retains its fractional
+credit. The contract saves the remaining accounts and the total weight before
+returning. No other contract can read the intermediate reward state during
+this loop. The next exhausted host starts with a fresh cache.
+
 Claims and ordinary block accrual use a constant number of state operations.
 A removal visits the remaining hosts on the file. Exhaustion visits the host's
 outstanding challenges and memberships, including each affected roster.
