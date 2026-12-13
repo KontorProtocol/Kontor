@@ -5,15 +5,25 @@ use libsql::{Connection, Error as DriverError, Row, Rows, Statement, Value, para
 
 #[cfg(test)]
 use super::traversal_probe;
-use super::{BudgetedStorageValue, Error, LiveProjection, StorageValueReader, live_paths_scan};
+use super::{
+    BudgetedStorageValue, Error, LiveProjection, POINT_METADATA, PreparedRead, SELECTED_VALUE,
+    StorageValueReader, live_paths_scan,
+};
 use crate::protocol::storage_keys::{KeyCallbacks, KeyRange};
 use crate::protocol::storage_point::PointCallbacks;
 use crate::protocol::storage_rows::{CursorOwner, RowCallbacks};
 
+struct PointReader {
+    metadata: PreparedRead,
+    values: PreparedRead,
+}
+
 struct PointOwner {
     contract_id: u64,
-    values: StorageValueReader,
-    _rows: Rows,
+    reader: Arc<PointReader>,
+    path_len: usize,
+    statement: Statement,
+    rows: Rows,
     row: Row,
 }
 
@@ -24,23 +34,32 @@ fn point_owner(value: CursorOwner) -> Result<Box<PointOwner>, String> {
 }
 
 pub(crate) fn point_callbacks(conn: &Connection) -> PointCallbacks {
-    let conn = conn.clone();
+    let reader = Arc::new(PointReader {
+        metadata: PreparedRead::new(conn, POINT_METADATA),
+        values: PreparedRead::new(conn, SELECTED_VALUE),
+    });
     (
         Arc::new(move |contract_id, path| {
-            let conn = conn.clone();
+            let reader = reader.clone();
             Box::pin(async move {
-                let mut rows = conn.query(
-                    "SELECT height, size FROM current_contract_state WHERE contract_id = ? AND path = ?",
-                    params![contract_id, path],
-                ).await.map_err(driver_error)?;
+                let path_len = path.len();
+                let statement = reader.metadata.checkout().await.map_err(driver_error)?;
+                let mut rows = statement
+                    .query(params![contract_id, path])
+                    .await
+                    .map_err(driver_error)?;
                 let Some(row) = rows.next().await.map_err(driver_error)? else {
+                    drop(rows);
+                    reader.metadata.recycle(statement, path_len);
                     return Ok(None);
                 };
                 let height = row.get(0).map_err(driver_error)?;
                 let owner = PointOwner {
                     contract_id,
-                    values: StorageValueReader::new(&conn),
-                    _rows: rows,
+                    reader,
+                    path_len,
+                    statement,
+                    rows,
                     row,
                 };
                 Ok(Some((Box::new(owner) as CursorOwner, height)))
@@ -55,19 +74,26 @@ pub(crate) fn point_callbacks(conn: &Connection) -> PointCallbacks {
         }),
         Arc::new(|owner, height, path| {
             Box::pin(async move {
-                let mut owner = point_owner(owner)?;
+                let owner = point_owner(owner)?;
                 let value = BudgetedStorageValue {
                     contract_id: owner.contract_id,
                     height,
                     path,
                 };
-                let bytes = owner
-                    .values
-                    .read(value)
+                let path_len = value.path.len();
+                let mut statement = owner.reader.values.checkout().await.map_err(driver_error)?;
+                let bytes = value
+                    .read(&mut statement)
                     .await
                     .map_err(|error| error.to_string())?;
-                // The metadata rows must outlive the selected-version read.
-                drop(owner);
+                owner.reader.values.recycle(statement, path_len);
+                // Keep the metadata snapshot pinned until the selected value has been copied.
+                drop(owner.row);
+                drop(owner.rows);
+                owner
+                    .reader
+                    .metadata
+                    .recycle(owner.statement, owner.path_len);
                 Ok(bytes)
             })
         }),
