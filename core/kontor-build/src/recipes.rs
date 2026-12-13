@@ -16,18 +16,9 @@ pub const MALACHITE_VERSION: &str = "0.9.0-kontor.1";
 pub const WASMTIME_REVISION: &str = "e758ad63ef0913c8e75bcdba16acbfa37a01eddd";
 pub const WASMTIME_VERSION: &str = "51.0.0-kontor.2";
 const K3_SNAPSHOT: &str = "d9d80e4af271ff122aea598778b2f36d0a2d170ffa86ff32a9f42a6328a01c09";
-const HISTORICAL: &[(&str, &str, &str)] = &[
-    (
-        "first",
-        "75a06735d294f3fc04a4ffff54492d3bf80e4121faa2e2aae64434e5b252db6b",
-        "0a84113a26aea6aa3faef82eba2c5fd3164db061082da3fc4497517962d243de",
-    ),
-    (
-        "second",
-        "66dc6afb0e37b34158ec0333962c5f29fec3d3b545f253d7dc9cebe78ea4fae5",
-        "6e7f58ee120e85b853541827993512f2ace20b71dc65afa25c63ac08576a95c3",
-    ),
-];
+// The retired proof engines used version-derived native symbols. Reserve both
+// versions and their normalized suffixes even without the old Cargo inputs.
+const RESERVED_WASMTIME_VERSIONS: [&str; 2] = ["51.0.0-dev", "51.0.0-kontor.1"];
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -179,7 +170,7 @@ fn catalog() -> Result<Value> {
     Ok(
         json!({"graphs":proof_graphs(), "executor_graphs":current_executors(), "retained_executor_graphs":retained_executors(), "p1_graph":p1(), "observer_graph":observer(),
         "executor_link_sets":links, "consensus_graphs":consensus_graphs(), "malachite_revision":MALACHITE_REVISION, "malachite_version":MALACHITE_VERSION,
-        "execution":execution(), "historical":HISTORICAL.iter().map(|(name, manifest, lock)| (*name, [*manifest, *lock])).collect::<BTreeMap<_, _>>()}),
+        "execution":execution(), "reserved_wasmtime_versions":RESERVED_WASMTIME_VERSIONS}),
     )
 }
 
@@ -244,25 +235,8 @@ pub fn verify_consensus_manifest(manifest: &Path) -> Result<()> {
     Ok(())
 }
 pub fn verify_reservations(root: &Path, graphs: &Graphs) -> Result<()> {
-    let mut versions = BTreeSet::new();
-    let mut prefixes = BTreeSet::new();
-    for (directory, manifest_hash, lock_hash) in HISTORICAL {
-        let base = root.join("protocol-bundles").join(directory);
-        ensure!(
-            sha256(&base.join("Cargo.toml"))? == *manifest_hash
-                && sha256(&base.join("Cargo.lock"))? == *lock_hash,
-            "historical proof inputs changed: {directory}"
-        );
-        let dependencies = dependencies(&base.join("Cargo.toml"))?;
-        let version = dependencies
-            .get("wasmtime")
-            .and_then(|value| value.get("version"))
-            .and_then(Toml::as_str)
-            .context("historical Wasmtime version missing")?;
-        let version = version.trim_prefix('=');
-        versions.insert(version.to_string());
-        prefixes.insert(suffix(version));
-    }
+    let mut versions = BTreeSet::from(RESERVED_WASMTIME_VERSIONS);
+    let mut prefixes = BTreeSet::from(RESERVED_WASMTIME_VERSIONS.map(suffix));
     for (label, graph) in graphs {
         let manifest = graph_root(root, graph)?
             .join("protocol-bundles")
@@ -282,7 +256,7 @@ pub fn verify_reservations(root: &Path, graphs: &Graphs) -> Result<()> {
             .context("recipe Wasmtime version missing")?;
         if !graph.explicit_wasmtime_namespace {
             ensure!(
-                versions.insert(version.to_string()) && prefixes.insert(suffix(version)),
+                versions.insert(version) && prefixes.insert(suffix(version)),
                 "reserved Wasmtime version or native prefix: {label}"
             );
         }

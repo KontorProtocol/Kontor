@@ -4,6 +4,10 @@ Status: proposed for exact-revision agreement, 2026-10-28. No production edit
 is authorized by this document alone. This is one Kontor PR, separate from
 S2's production-runtime selection and from the later full semantic extraction.
 
+> The original proof manifests and locks now live in Git history. The builder
+> reserves their Wasmtime versions directly. See [current bundle maintenance](bundle-maintenance.md)
+> for the active proof inputs.
+
 ## Baseline and dependencies
 
 Start from S1's verified main merge
