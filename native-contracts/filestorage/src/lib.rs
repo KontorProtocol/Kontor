@@ -804,12 +804,13 @@ impl Guest for Filestorage {
                 .expect("challenged membership exists");
             // The penalty follows the signer, but an earlier enrollment's
             // miss cannot evict a later enrollment while bond remains.
-            if membership.active() && membership.generation() == generation {
+            let exhausted = result.remaining == Decimal::default();
+            if !exhausted && membership.active() && membership.generation() == generation {
                 membership.set_active(false);
                 rewards::membership_changed(&model, &agreement_id, None, Some(node_id))?;
             }
             release_unused_reservation(&model, &agreement_id, node_id)?;
-            if result.remaining == Decimal::default() {
+            if exhausted {
                 exhaust_bond(&model, node_id)?;
             }
             processed += 1;
@@ -1466,6 +1467,7 @@ fn exhaust_bond(
             release_unused_reservation(model, &agreement_id, node_id)?;
         }
     }
+    let mut rewards = rewards::ExhaustionRewards::new(model);
     loop {
         let next = model
             .memberships()
@@ -1478,9 +1480,10 @@ fn exhaust_bond(
             .get(&key)
             .expect("indexed membership exists")
             .set_active(false);
-        rewards::membership_changed(model, &key.0, None, Some(node_id))?;
+        rewards.remove(model, &key.0, node_id)?;
         release_unused_reservation(model, &key.0, node_id)?;
     }
+    rewards.finish(model);
     Ok(())
 }
 

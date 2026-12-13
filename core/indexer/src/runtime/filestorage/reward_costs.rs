@@ -3,10 +3,12 @@ use std::ops::AsyncFnOnce;
 use std::time::Instant;
 
 use anyhow::{Result, ensure};
+use bitcoin::secp256k1::{Keypair, Secp256k1, SecretKey};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
-use super::api;
 use super::settlement_tests::{StorageFixture, at_height};
+use super::{address, api};
 use crate::protocol::v1::lifecycle::run_block_lifecycle;
 use crate::reg_tester::random_x_only_pubkey;
 use crate::runtime::costs::snapshot;
@@ -187,7 +189,7 @@ async fn conditional_challenge_index_costs() -> Result<()> {
 async fn penalty_lifecycle_costs() -> Result<()> {
     let core = Signer::Core(Box::new(Signer::Nobody));
     for (members, files, misses, exhausted) in [
-        (3, 1, 1, 0),
+        (3usize, 1, 1, 0),
         (130, 1, 1, 0),
         (3, 129, 129, 0),
         (3, 256, 256, 0),
@@ -196,7 +198,14 @@ async fn penalty_lifecycle_costs() -> Result<()> {
         (13, 1024, 1, 1),
     ] {
         let (mut runtime, _dir, _name) = test_runtime().await?;
-        let keys: Vec<_> = (0..members).map(|_| random_x_only_pubkey()).collect();
+        let secp = Secp256k1::new();
+        let mut keys = Vec::new();
+        for i in 1..=members {
+            let mut scalar = [0u8; 32];
+            scalar[24..].copy_from_slice(&(i as u64).to_be_bytes());
+            let pair = Keypair::from_secret_key(&secp, &SecretKey::from_slice(&scalar)?);
+            keys.push(pair.x_only_public_key().0.to_string());
+        }
         let fixture = StorageFixture::new(&mut runtime, files, &keys).await?;
         let bond = Decimal::from("9000");
         fixture.join(&mut runtime, bond).await?;
@@ -233,7 +242,7 @@ async fn penalty_lifecycle_costs() -> Result<()> {
         }
         at_height(&mut runtime, 2018).await?;
         let operation = format!("lifecycle_misses_{misses}_exhausted_{exhausted}");
-        for _ in 0..10 {
+        for iteration in 0..10 {
             runtime.storage.savepoint().await?;
             measured(&mut runtime, &operation, members, files, async |rt| {
                 run_block_lifecycle(rt, 2018, [17; 32]).await
@@ -251,8 +260,56 @@ async fn penalty_lifecycle_costs() -> Result<()> {
                     api::get_node_reservation(&mut runtime, *node).await? == Decimal::default()
                 );
             }
+            if iteration == 9 {
+                report_live_state(&runtime, &operation, members, files).await?;
+            }
             runtime.storage.rollback().await?;
         }
+    }
+    Ok(())
+}
+
+// Compare logical values and deposit ownership across builds independently
+// of write order and of the time spent in the block hook.
+async fn report_live_state(
+    runtime: &Runtime,
+    operation: &str,
+    members: usize,
+    files: usize,
+) -> Result<()> {
+    let conn = runtime.get_storage_conn();
+    for (name, address) in [
+        ("filestorage", address()),
+        ("staking", staking::address()),
+        ("token", token::address()),
+    ] {
+        let id = runtime.storage.contract_id(&address).await?.unwrap();
+        let mut rows = conn
+            .query(
+                "SELECT path, value, size, depositor, deposited_gas
+             FROM current_contract_state JOIN contract_state USING (contract_id, path, height, size)
+             WHERE contract_id = ? ORDER BY path",
+                [id],
+            )
+            .await?;
+        let mut hash = Sha256::new();
+        let mut count = 0;
+        while let Some(row) = rows.next().await? {
+            count += 1;
+            for col in [0, 1] {
+                let bytes = row.get::<Vec<u8>>(col)?;
+                hash.update((bytes.len() as u64).to_le_bytes());
+                hash.update(bytes);
+            }
+            for col in [2, 3, 4] {
+                hash.update(row.get::<Option<i64>>(col)?.unwrap_or(-1).to_le_bytes());
+            }
+        }
+        ensure!(count > 0);
+        println!(
+            "REWARD_STATE {operation} {members} {files} {name} {count} {:x}",
+            hash.finalize()
+        );
     }
     Ok(())
 }

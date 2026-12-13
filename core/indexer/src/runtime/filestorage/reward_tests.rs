@@ -496,6 +496,64 @@ async fn storage_funding_is_height_bound_capped_and_core_only() -> Result<()> {
 }
 
 #[tokio::test]
+async fn exhaustion_preserves_shared_and_distinct_survivors_across_account_flushes() -> Result<()> {
+    let (mut runtime, _dir, _name) = test_runtime().await?;
+    // Two common hosts and two unique peers per file force the common
+    // accounts to be loaded again after the settlement cache fills.
+    let files = 65;
+    let keys: Vec<_> = (0..2 + 2 * files).map(|_| random_x_only_pubkey()).collect();
+    let fixture = StorageFixture::new(&mut runtime, files, &keys).await?;
+    for (_, signer) in &fixture.hosts {
+        staking::add_stake(&mut runtime, signer, Decimal::from("1000")).await??;
+    }
+    let mut groups = Vec::new();
+    for (i, file) in fixture.agreements.iter().enumerate() {
+        let mut members = Vec::new();
+        for index in [0, 1, 2 + 2 * i, 3 + 2 * i] {
+            let (node, signer) = &fixture.hosts[index];
+            api::join_agreement(&mut runtime, signer, file).await??;
+            members.push(*node);
+        }
+        let weight = api::get_agreement(&mut runtime, file)
+            .await?
+            .unwrap()
+            .storage_weight;
+        groups.push((weight, members.len(), members));
+    }
+    fixture.challenge(&mut runtime, 0, 0).await?;
+    staking::slash(
+        &mut runtime,
+        &core(),
+        fixture.hosts[0].0,
+        sub_decimal(Decimal::from("1000"), Decimal::from("0.000000000000000001"))?,
+    )
+    .await??;
+    at_height(&mut runtime, 2016).await?;
+    let mut oracle = Oracle::default();
+    oracle.accrue_for(&mut runtime, &groups).await?;
+    assert_eq!(
+        api::expire_challenges(&mut runtime, &core(), 2016).await?,
+        1
+    );
+    assert_eq!(
+        api::settle_expired_challenges(&mut runtime, &core()).await??,
+        1
+    );
+    oracle.check(&mut runtime).await?;
+    for (_, count, members) in &mut groups {
+        assert_eq!(members.remove(0), fixture.hosts[0].0);
+        *count = members.len();
+    }
+    at_height(&mut runtime, 2017).await?;
+    oracle.accrue_for(&mut runtime, &groups).await?;
+    for index in [0, 1, 2, fixture.hosts.len() - 1] {
+        let (node, signer) = &fixture.hosts[index];
+        oracle.claim(&mut runtime, *node, signer).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn concurrent_exhaustions_reweight_a_shared_file_and_preserve_earned_rewards() -> Result<()> {
     let (mut runtime, _dir, _name) = test_runtime().await?;
     let keys: Vec<_> = (0..130).map(|_| random_x_only_pubkey()).collect();

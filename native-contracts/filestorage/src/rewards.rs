@@ -1,3 +1,7 @@
+use alloc::collections::BTreeMap;
+use alloc::collections::btree_map::Entry;
+use core::mem;
+
 use super::*;
 
 const WEIGHT_SCALE: Integer = Integer::from_u128(10u128.pow(18));
@@ -12,6 +16,17 @@ fn sub(a: Integer, b: Integer) -> Result<Integer, Error> {
 }
 
 impl RewardAccount {
+    fn change_weight(
+        &mut self,
+        total: &mut Integer,
+        old: Integer,
+        new: Integer,
+    ) -> Result<(), Error> {
+        self.share_weight = sub(self.share_weight, old)?.add(new)?;
+        *total = sub(*total, old)?.add(new)?;
+        Ok(())
+    }
+
     fn accrue_to(&mut self, index: Integer) -> Result<(), Error> {
         let (units, remainder) = self.share_weight.checked_mul_add_div_rem(
             sub(index, self.settled_index)?,
@@ -28,13 +43,14 @@ impl RewardAccount {
 fn settled_account<S: ReadStorage + 'static>(
     model: &ProtocolStateModel<S>,
     node_id: u64,
+    index: Integer,
 ) -> Result<RewardAccount, Error> {
     let mut account = model
         .reward_accounts()
         .get(&node_id)
         .map(|entry| entry.load())
         .unwrap_or_default();
-    account.accrue_to(model.reward_index())?;
+    account.accrue_to(index)?;
     Ok(account)
 }
 
@@ -42,7 +58,7 @@ pub(super) fn take_claimable(
     model: &ProtocolStateWriteModel<context::ProcStorage>,
     node_id: u64,
 ) -> Result<Decimal, Error> {
-    let mut account = settled_account(model, node_id)?;
+    let mut account = settled_account(model, node_id, model.reward_index())?;
     let amount = Decimal::from_raw_units(account.claimable_units);
     if amount != Decimal::default() {
         account.claimable_units = Integer::default();
@@ -52,25 +68,77 @@ pub(super) fn take_claimable(
 }
 
 pub(super) fn balance(ctx: &ViewContext, node_id: u64) -> Result<Decimal, Error> {
+    let model = ctx.model();
     Ok(Decimal::from_raw_units(
-        settled_account(&ctx.model(), node_id)?.claimable_units,
+        settled_account(&model, node_id, model.reward_index())?.claimable_units,
     ))
 }
 
-fn change_weight(
-    model: &ProtocolStateWriteModel<context::ProcStorage>,
-    node_id: u64,
-    old: Integer,
-    new: Integer,
-) -> Result<(), Error> {
-    if old == new {
-        return Ok(());
+// Bound temporary guest memory independently of portfolio size. A full
+// cache writes through in this call, without postponing any file removals.
+const MAX_CACHED_ACCOUNTS: usize = 128;
+
+pub(super) struct ExhaustionRewards {
+    index: Integer,
+    total: Integer,
+    accounts: BTreeMap<u64, RewardAccount>,
+}
+
+impl ExhaustionRewards {
+    pub(super) fn new(model: &ProtocolStateWriteModel<context::ProcStorage>) -> Self {
+        Self {
+            index: model.reward_index(),
+            total: model.reward_weight(),
+            accounts: BTreeMap::new(),
+        }
     }
-    let mut account = settled_account(model, node_id)?;
-    account.share_weight = sub(account.share_weight, old)?.add(new)?;
-    model.set_reward_weight(sub(model.reward_weight(), old)?.add(new)?);
-    model.reward_accounts().set(&node_id, account);
-    Ok(())
+
+    pub(super) fn remove(
+        &mut self,
+        model: &ProtocolStateWriteModel<context::ProcStorage>,
+        agreement_id: &str,
+        removed: u64,
+    ) -> Result<(), Error> {
+        redistribute(
+            model,
+            agreement_id,
+            None,
+            Some(removed),
+            |node_id, old, new| self.change(model, node_id, old, new),
+        )
+    }
+
+    fn change(
+        &mut self,
+        model: &ProtocolStateWriteModel<context::ProcStorage>,
+        node_id: u64,
+        old: Integer,
+        new: Integer,
+    ) -> Result<(), Error> {
+        if self.accounts.len() == MAX_CACHED_ACCOUNTS && !self.accounts.contains_key(&node_id) {
+            self.flush_accounts(model);
+        }
+        // No emission or external calls occur during exhaustion. Reuse
+        // credit settled at this index, keeping each checked weight step.
+        let account = match self.accounts.entry(node_id) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(settled_account(model, node_id, self.index)?),
+        };
+        account.change_weight(&mut self.total, old, new)
+    }
+
+    fn flush_accounts(&mut self, model: &ProtocolStateWriteModel<context::ProcStorage>) {
+        for (node_id, account) in mem::take(&mut self.accounts) {
+            model.reward_accounts().set(&node_id, account);
+        }
+    }
+
+    pub(super) fn finish(mut self, model: &ProtocolStateWriteModel<context::ProcStorage>) {
+        if !self.accounts.is_empty() {
+            self.flush_accounts(model);
+            model.set_reward_weight(self.total);
+        }
+    }
 }
 
 fn per_host(weight: Decimal, count: u64) -> Result<Integer, Error> {
@@ -89,10 +157,33 @@ pub(super) fn membership_changed(
     added: Option<u64>,
     removed: Option<u64>,
 ) -> Result<(), Error> {
+    redistribute(model, agreement_id, added, removed, |node_id, old, new| {
+        let mut account = settled_account(model, node_id, model.reward_index())?;
+        let mut total = model.reward_weight();
+        account.change_weight(&mut total, old, new)?;
+        model.set_reward_weight(total);
+        model.reward_accounts().set(&node_id, account);
+        Ok(())
+    })
+}
+
+fn redistribute(
+    model: &ProtocolStateWriteModel<context::ProcStorage>,
+    agreement_id: &str,
+    added: Option<u64>,
+    removed: Option<u64>,
+    mut apply: impl FnMut(u64, Integer, Integer) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let mut change_weight = |node_id, old, new| {
+        if old == new {
+            return Ok(());
+        }
+        apply(node_id, old, new)
+    };
     let id = agreement_id.to_string();
     let old = model.reward_weights().get(&id).unwrap_or_default();
     if let Some(node_id) = removed {
-        change_weight(model, node_id, old, Integer::default())?;
+        change_weight(node_id, old, Integer::default())?;
     }
     let agreement = model
         .agreements()
@@ -109,7 +200,7 @@ pub(super) fn membership_changed(
     };
     if old == new {
         if let Some(node_id) = added {
-            change_weight(model, node_id, Integer::default(), new)?;
+            change_weight(node_id, Integer::default(), new)?;
         }
     } else {
         for (_, node_id) in model
@@ -122,7 +213,7 @@ pub(super) fn membership_changed(
             } else {
                 old
             };
-            change_weight(model, node_id, previous, new)?;
+            change_weight(node_id, previous, new)?;
         }
     }
     model.reward_weights().set(&id, new);
