@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "definition": "legacy-p1-native-genesis",
-  "source_commit": "aa9d8583529aa0bbdf7354f4e6d377bc9f3ee5b4",
+  "source_commit": "f58e1ad5f88c118e5934569c8ebb6318fd925cfb",
   "contracts": [
     {
       "id": 1,
@@ -55,8 +55,8 @@
   "files": {
     "build.json": "381101290c0c1ca96b0feb6cda509290cb9e7ea685aa39e53a0e1feed04cbf3b",
     "toolchain.json": "5d67fd8467494beb1f27d8d016a64a33352a4ce78497e4ad96d8af6f9069a15d",
-    "provenance.json": "4b463764abce07846a2b1d4858340011b712324b2af9a6c0b132248428d7cca1",
-    "provenance.bin": "69c7085c9f1931ed11b222cf972a57233eedbfc0c71844e382051a32eecece9d"
+    "provenance.json": "52508f42adf268c098656d47b0f2eed63fdc7e330a9f22ab8489567950909594",
+    "provenance.bin": "1cb52e6e341213b1bafc332373f4c1f5db4cf980d029cc9b6f5272eeca9a3980"
   },
   "core_signer_id": 1
 }
