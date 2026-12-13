@@ -14,8 +14,8 @@ use crate::reg_tester::random_x_only_pubkey;
 use crate::runtime::costs::snapshot;
 use crate::runtime::fuel::FuelGauge;
 use crate::runtime::numerics::sub_decimal;
-use crate::runtime::staking::api as staking;
-use crate::runtime::token::api as token;
+use crate::runtime::staking::{address as staking_address, api as staking};
+use crate::runtime::token::{address as token_address, api as token};
 use crate::runtime::wit::Signer;
 use crate::runtime::{Decimal, Runtime};
 use crate::test_utils::{test_runtime, valid_seed_field};
@@ -280,8 +280,8 @@ async fn report_live_state(
     let conn = runtime.get_storage_conn();
     for (name, address) in [
         ("filestorage", address()),
-        ("staking", staking::address()),
-        ("token", token::address()),
+        ("staking", staking_address()),
+        ("token", token_address()),
     ] {
         let id = runtime.storage.contract_id(&address).await?.unwrap();
         let mut rows = conn
@@ -307,8 +307,8 @@ async fn report_live_state(
         }
         ensure!(count > 0);
         println!(
-            "REWARD_STATE {operation} {members} {files} {name} {count} {:x}",
-            hash.finalize()
+            "REWARD_STATE {operation} {members} {files} {name} {count} {}",
+            hex::encode(hash.finalize())
         );
     }
     Ok(())

@@ -499,7 +499,7 @@ async fn storage_funding_is_height_bound_capped_and_core_only() -> Result<()> {
 async fn exhaustion_preserves_shared_and_distinct_survivors_across_account_flushes() -> Result<()> {
     let (mut runtime, _dir, _name) = test_runtime().await?;
     // Two common hosts and two unique peers per file force the common
-    // accounts to be loaded again after the settlement cache fills.
+    // accounts to reload after the 128-entry settlement cache fills.
     let files = 65;
     let keys: Vec<_> = (0..2 + 2 * files).map(|_| random_x_only_pubkey()).collect();
     let fixture = StorageFixture::new(&mut runtime, files, &keys).await?;
