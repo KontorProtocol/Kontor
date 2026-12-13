@@ -84,8 +84,8 @@ impl Challenges {
             );
         }
         ensure!(api::get_active_challenges(runtime).await?.is_empty());
-        ensure!(cursor(runtime, contract, 20, 0).await? == 0);
-        let count = cursor(runtime, contract, 20, 1).await?;
+        ensure!(cursor(runtime, contract, 16, 0).await? == 0);
+        let count = cursor(runtime, contract, 16, 1).await?;
         let mut order = Vec::new();
         let mut ids = BTreeSet::new();
         for index in 0..count {
@@ -93,7 +93,7 @@ impl Challenges {
                 runtime,
                 contract,
                 &KeyPath::new()
-                    .push_interned(20)
+                    .push_interned(16)
                     .push_interned(2)
                     .push_element(&index),
             )

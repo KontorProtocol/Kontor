@@ -368,10 +368,7 @@ impl Population {
                 api::get_node_reservation(runtime, node).await? == reservation
                     && reservation < member.bond
             );
-            ensure!(
-                !api::is_bond_cleanup_pending(runtime, node).await?
-                    && api::has_storage_obligations(runtime, node).await?
-            );
+            ensure!(api::has_storage_obligations(runtime, node).await?);
         }
         let holder = escrow_holder(runtime).await?;
         ensure!(token::balance(runtime, holder).await? == Some(self.staking_escrow));
@@ -395,32 +392,32 @@ impl Population {
         // Field IDs follow the pinned ProtocolState declaration; deque children
         // are head=0, tail=1 and entries=2. These reads do not mutate guest state.
         ensure!(
-            cursor(runtime, contract, 20, 0).await? == 0
-                && cursor(runtime, contract, 20, 1).await? == count
+            cursor(runtime, contract, 16, 0).await? == 0
+                && cursor(runtime, contract, 16, 1).await? == count
         );
         ensure!(
-            cursor(runtime, contract, 21, 0).await? == 0
-                && cursor(runtime, contract, 21, 1).await? == 1
+            cursor(runtime, contract, 17, 0).await? == 0
+                && cursor(runtime, contract, 17, 1).await? == 1
         );
         ensure!(
-            cursor(runtime, contract, 22, 0).await? == count
-                && cursor(runtime, contract, 22, 1).await? == count
+            cursor(runtime, contract, 18, 0).await? == count
+                && cursor(runtime, contract, 18, 1).await? == count
         );
-        for field in [23, 25] {
+        for field in [19, 21] {
             ensure!(
                 stored::<u64>(runtime, contract, &KeyPath::new().push_interned(field)).await?
                     == Some(count)
             );
         }
         let root_path = KeyPath::new()
-            .push_interned(21)
+            .push_interned(17)
             .push_interned(2)
             .push_element(&0u64);
         ensure!(
             stored::<Vec<u8>>(runtime, contract, &root_path).await?
                 == Some(self.registry_root.clone())
         );
-        let peaks: Vec<u8> = stored(runtime, contract, &KeyPath::new().push_interned(24))
+        let peaks: Vec<u8> = stored(runtime, contract, &KeyPath::new().push_interned(20))
             .await?
             .context("missing frontier peaks")?;
         ensure!(peaks.len().is_multiple_of(32));
@@ -434,7 +431,7 @@ impl Population {
         let mut weight = Decimal::from("1000");
         for (index, agreement) in self.agreements.iter().enumerate() {
             let path = KeyPath::new()
-                .push_interned(20)
+                .push_interned(16)
                 .push_interned(2)
                 .push_element(&u64::try_from(index)?);
             ensure!(
@@ -444,7 +441,7 @@ impl Population {
             weight = add_decimal(weight, agreement.weight)?;
         }
         ensure!(
-            stored::<Vec<u8>>(runtime, contract, &KeyPath::new().push_interned(11)).await?
+            stored::<Vec<u8>>(runtime, contract, &KeyPath::new().push_interned(9)).await?
                 == Some(weight.encode())
         );
         Ok(())

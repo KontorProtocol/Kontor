@@ -8,23 +8,26 @@ and comparisons with other networks.
 
 ## Eligibility and payment
 
-An activated file divides its frozen weight equally among its current membership
-slots. First activation still requires three hosts. Activation and total storage
-weight remain monotonic, including after departures; this work does not add the
-older proposal's minimum-replication leave restriction or agreement deactivation.
+An activated file divides its frozen weight equally among active hosts.
+First activation requires three hosts. A voluntary departure must leave at
+least that many. Forced departures can leave fewer, even zero. The file
+stays activated and still contributes to total storage weight.
 
-A host need not validate to earn storage rewards. Positive bonded balances remain
-eligible even after a penalty leaves reservations undercollateralized. At the
-penalty settlement that exhausts its bond, its prior earnings are settled and
-its entire earning weight is removed immediately. Its old membership slots stay
-in the divisor, with their shares unminted, until bounded cleanup removes them.
-Survivors switch to their increased shares together at that removal boundary.
-Existing cleanup blocks top-ups and re-entry until the exhausted account's old
-memberships and obligations are cleared.
+A proof can arrive through the last transaction of deadline block D. The
+block credits storage rewards before processing misses. A miss removes the
+challenged enrollment from its file, so the survivors earn their new shares
+starting in D+1. A signer who left and rejoined still owes the old penalty.
+If bond remains, the new enrollment and service on other files continue,
+even during a collateral shortfall.
+
+If the bond reaches zero, the host loses all memberships, including pending
+ones. Every affected file splits its weight among the survivors at the same
+reward index. Unanswered obligations are closed and their holds released
+before a new deposit can be made.
 
 `claim-rewards()` pays the signer's accrued income across all its files to its
-spendable token balance. It is available while serving, after leaving, and during
-exhaustion cleanup. Claims do not restore bonded stake, create new issuance, or
+spendable token balance. It is available while serving, after leaving and after
+bond exhaustion. Claims do not restore bonded stake, create new issuance, or
 forfeit fractions. They pay ordinary transaction gas. `reward-balance(node-id)`
 reports the currently claimable amount without changing state.
 
@@ -41,8 +44,8 @@ p_f = floor(w * P / N)
 ```
 
 The below-unit split remainder stays unallocated. A host's cached weight `h_i` is
-the sum of its slot weights. The global eligible weight `E` sums `h_i` for hosts
-outside bond cleanup. Empty files contribute no earning weight. The dilution
+the sum of its slot weights. The global eligible weight `E` sums `h_i` across
+all hosts. Empty files contribute no earning weight. The dilution
 denominator `D = Ω_raw * P` includes the existing genesis weight and every file
 that has activated; consequently `0 <= E <= D`.
 
@@ -93,40 +96,27 @@ uses explicit `share_weight`, `settled_index`, `claimable_units`, and
 `fractional_remainder` fields; balance queries and mutations share the same
 settlement calculation, and mutations persist the final account once.
 
-## Membership changes and bounded cleanup
+## Membership changes and block work
 
-Ordinary joins and leaves recalculate the affected file's slot weights and settle
-its members. Work is O(that file's membership), paid by the initiating operation;
-it does not scan every file or every host in the network. Claims and block accrual
-use a constant number of state operations. No explicit membership cap is added.
+Joins, voluntary leaves and forced removals settle the affected accounts
+through the current index before changing their cached weights. Repeated
+changes at the same index advance no time. Only the final split contributes
+to the next block. No intermediate split earns income.
 
-Forced removal cannot rely on an unbounded member scan in a core block hook. Files
-with at most eight slots are handled directly within one cleanup step. Larger
-files use one persisted reweight job, with the provisional 64-step cleanup budget:
+Expiry drains the active deadline index through D. Settlement reads the
+next due penalty after each slash because exhaustion can resolve other
+entries, including future challenges. It returns the number of penalties
+applied. A challenge written off after exhaustion incurs no second slash.
 
-1. **Prepare:** visit one membership per step using a sorted cursor. Record each
-   survivor's weight increase and sum increases belonging to eligible hosts. Old
-   shares remain in effect. Further exhaustion removes any prepared increase
-   from this future eligible total as well as removing the host's current weight.
-2. **Apply:** atomically remove the exhausted membership, set the new slot weight,
-   add the eligible increase to `E`, and record the current index. All survivors'
-   new weights become effective at that index.
-3. **Fold:** visit one prepared host per step, settling the old weight up to the
-   apply index and the new weight thereafter. Clear each temporary delta, then
-   clear the job. Claims or membership changes in other files can perform a
-   host's fold early; exhausted hosts receive no post-cutoff accrual.
+Claims and ordinary block accrual use a constant number of state operations.
+A removal visits the remaining hosts on the file. Exhaustion visits the host's
+outstanding challenges and memberships, including each affected roster.
+The work in one block depends on their sizes and the number of simultaneous
+misses. Production qualification still needs a worst-case block budget.
 
-Joins and voluntary leaves in that specific file temporarily return an error
-while its job is pending. Claims, other files, accrual, and the separately budgeted
-penalty loop continue. Only one job is active, so checking an unfurled change stays
-constant work; no unbounded list of old reweight periods accumulates.
-
-State consists of cached weights, per-host credits/snapshots, one job with an
-explicit persisted phase (`Preparing` or `Applied(index)`), and temporary per-host
-deltas. Membership removal and reservation release belong to the cleanup module;
-reward accounting handles income and weight changes. It uses ordinary versioned `contract_state` and generated indexes.
-There are no new SQL tables or independent rollback histories. Existing production
-data would require a migration/replay; preproduction history is disposable.
+Membership generations, challenge bindings, weights and credits share the
+ordinary versioned contract state and rollback history. This layout targets
+a fresh genesis. It has no migration for existing state.
 
 ## Funding boundary and failure handling
 
@@ -143,7 +133,7 @@ Claim credit updates and transfers share the ordinary contract-call savepoint;
 a failed payout restores the credit. Replayed heights cannot mint or accrue twice.
 
 Validation covers an independent eager integer oracle, membership/claim frequency,
-empty periods, partial shortfalls, exhaustion during prepare/apply/fold, changes in
+empty periods, partial shortfalls, simultaneous misses and exhaustion, changes in
 other agreements, large token amounts, authorization, failed payouts, rollback,
 runtime reopening, and cross-runtime checkpoint equality. Gas calibration and
 large-scale simulation remain separate work in #462 and #444.

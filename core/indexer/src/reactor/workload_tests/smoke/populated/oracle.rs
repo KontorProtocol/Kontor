@@ -200,11 +200,11 @@ impl Before {
         }
         let storage_escrow = escrow(runtime, &storage_address()).await?;
         ensure!(storage_escrow == Decimal::default());
-        let reward_index = reward_integer(runtime, 14).await?;
-        let reward_remainder = reward_integer(runtime, 16).await?;
+        let reward_index = reward_integer(runtime, 12).await?;
+        let reward_remainder = reward_integer(runtime, 14).await?;
         ensure!(reward_remainder == BigInt::from(0));
         ensure!(
-            reward_integer(runtime, 15).await?
+            reward_integer(runtime, 13).await?
                 == hosts.values().map(|host| &host.weight).sum::<BigInt>()
         );
         let challenges = Challenges::capture(runtime).await?;
@@ -283,11 +283,11 @@ impl Before {
                 == self.storage_escrow
         );
         ensure!(
-            reward_integer(&mut *reactor.execution.test_runtime().await, 14).await?
+            reward_integer(&mut *reactor.execution.test_runtime().await, 12).await?
                 == self.reward_index
         );
         ensure!(
-            reward_integer(&mut *reactor.execution.test_runtime().await, 16).await?
+            reward_integer(&mut *reactor.execution.test_runtime().await, 14).await?
                 == self.reward_remainder
         );
         Ok(next)
@@ -586,10 +586,10 @@ impl Before {
         let funded = &exact / &index_scale + u8::from(next.reward_remainder > BigInt::from(0))
             - u8::from(self.reward_remainder > BigInt::from(0));
         ensure!(funded >= BigInt::from(0));
-        ensure!(reward_integer(runtime, 14).await? == next.reward_index);
-        ensure!(reward_integer(runtime, 16).await? == next.reward_remainder);
+        ensure!(reward_integer(runtime, 12).await? == next.reward_index);
+        ensure!(reward_integer(runtime, 14).await? == next.reward_remainder);
         ensure!(
-            reward_integer(runtime, 15).await?
+            reward_integer(runtime, 13).await?
                 == self.hosts.values().map(|host| &host.weight).sum::<BigInt>()
         );
         let contract = runtime
@@ -601,7 +601,7 @@ impl Before {
             stored::<u64>(
                 runtime,
                 contract,
-                &KeyPath::new().push_interned(17).push("some")
+                &KeyPath::new().push_interned(15).push("some")
             )
             .await?
                 == Some(height)

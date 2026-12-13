@@ -6,7 +6,7 @@ use anyhow::{Result, ensure};
 use serde_json::json;
 
 use super::api;
-use super::settlement_tests::{SETTLEMENT_BATCH, StorageFixture, at_height};
+use super::settlement_tests::{StorageFixture, at_height};
 use crate::reg_tester::random_x_only_pubkey;
 use crate::runtime::costs::snapshot;
 use crate::runtime::fuel::FuelGauge;
@@ -58,11 +58,25 @@ async fn measured<T>(
 #[ignore = "manual reward fuel and storage cost measurements"]
 async fn reward_costs_across_membership_and_file_counts() -> Result<()> {
     let core = Signer::Core(Box::new(Signer::Nobody));
-    for (members, files) in [(4, 1), (9, 1), (32, 1), (128, 1), (4, 16), (4, 64)] {
+    for (members, files) in [
+        (4, 1),
+        (9, 1),
+        (32, 1),
+        (130, 1),
+        (4, 16),
+        (4, 64),
+        (4, 1024),
+    ] {
         let (mut runtime, _dir, _name) = test_runtime().await?;
         let keys: Vec<_> = (0..members).map(|_| random_x_only_pubkey()).collect();
         let fixture = StorageFixture::new(&mut runtime, files, &keys).await?;
-        fixture.join(&mut runtime, Decimal::from("1000")).await?;
+        let bond = Decimal::from("9000");
+        for (_, signer) in &fixture.hosts {
+            staking::add_stake(&mut runtime, signer, bond).await??;
+            for file in &fixture.agreements {
+                api::join_agreement(&mut runtime, signer, file).await??;
+            }
+        }
         let (node, signer) = &fixture.hosts[0];
         let file = &fixture.agreements[0];
         at_height(&mut runtime, 2).await?;
@@ -92,36 +106,22 @@ async fn reward_costs_across_membership_and_file_counts() -> Result<()> {
             &mut runtime,
             &core,
             *node,
-            sub_decimal(Decimal::from("1000"), Decimal::from("0.000000000000000001"))?,
+            sub_decimal(bond, Decimal::from("0.000000000000000001"))?,
         )
         .await??;
-        at_height(&mut runtime, 2019).await?;
-        api::expire_challenges(&mut runtime, &core, 2019).await?;
-        let mut completed = false;
-        for _ in 0..100 {
-            measured(&mut runtime, "cleanup", members, files, async |rt| {
-                Ok(api::settle_expired_challenges(rt, &core).await??)
+        at_height(&mut runtime, 2018).await?;
+        for _ in 0..5 {
+            runtime.storage.savepoint().await?;
+            measured(&mut runtime, "exhaust", members, files, async |rt| {
+                ensure!(api::expire_challenges(rt, &core, 2018).await? == 1);
+                ensure!(api::settle_expired_challenges(rt, &core).await?? == 1);
+                Ok(())
             })
             .await?;
-            if !api::is_bond_cleanup_pending(&mut runtime, *node).await? {
-                completed = true;
-                break;
-            }
-            // A claim may fold its pending weight change early. Roll it back so
-            // the cleanup measurements still cover the full background job.
-            runtime.storage.savepoint().await?;
-            measured(
-                &mut runtime,
-                "claim_during_cleanup",
-                members,
-                files,
-                async |rt| Ok(api::claim_rewards(rt, &fixture.hosts[members - 1].1).await??),
-            )
-            .await?;
+            ensure!(!api::has_storage_obligations(&mut runtime, *node).await?);
+            ensure!(api::get_node_reservation(&mut runtime, *node).await? == Decimal::default());
             runtime.storage.rollback().await?;
         }
-        ensure!(completed, "cleanup did not finish");
-        ensure!(!api::is_node_in_agreement(&mut runtime, file, *node).await?);
     }
     Ok(())
 }
@@ -130,7 +130,7 @@ async fn reward_costs_across_membership_and_file_counts() -> Result<()> {
 #[ignore = "manual challenge index lifecycle costs"]
 async fn conditional_challenge_index_costs() -> Result<()> {
     let core = Signer::Core(Box::new(Signer::Nobody));
-    for files in [1, 32, SETTLEMENT_BATCH] {
+    for files in [1, 32, 65, 129, 256] {
         let (mut runtime, _dir, _name) = test_runtime().await?;
         runtime.set_context(1, None, None, None).await;
         let keys: Vec<_> = (0..3).map(|_| random_x_only_pubkey()).collect();
@@ -142,8 +142,9 @@ async fn conditional_challenge_index_costs() -> Result<()> {
             fixture.join(rt, Decimal::from("9000")).await
         })
         .await?;
-        for cycle in 0..3 {
-            let height = 2 + cycle * 2017;
+        for cycle in 0..5 {
+            runtime.storage.savepoint().await?;
+            let height = 2;
             at_height(&mut runtime, height).await?;
             let challenges = measured(&mut runtime, "challenge_create", 3, files, async |rt| {
                 let mut ids = Vec::new();
@@ -173,6 +174,8 @@ async fn conditional_challenge_index_costs() -> Result<()> {
                 );
             }
             snapshot(&runtime, &format!("challenges_settled_{cycle}"), files).await?;
+            runtime.storage.rollback().await?;
+            runtime.set_context(1, None, None, None).await;
         }
     }
     Ok(())

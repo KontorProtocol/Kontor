@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use anyhow::Result;
 use num::BigInt;
 
-use super::settlement_tests::{SETTLEMENT_BATCH, StorageFixture, at_height};
+use super::settlement_tests::{StorageFixture, at_height};
 use super::{address, api};
 use crate::database::queries::{get_contract_id_from_address, get_contract_signer_id};
 use crate::reg_tester::random_x_only_pubkey;
@@ -48,12 +48,7 @@ impl Oracle {
                 .filter(|node| node.active)
                 .collect();
             let count = members.len();
-            let mut earning = Vec::new();
-            for member in members {
-                if !api::is_bond_cleanup_pending(runtime, member.node_id).await? {
-                    earning.push(member.node_id);
-                }
-            }
+            let earning = members.into_iter().map(|member| member.node_id).collect();
             groups.push((file.storage_weight, count, earning));
         }
         self.accrue_for(runtime, &groups).await
@@ -204,33 +199,31 @@ async fn an_old_enrollments_miss_preserves_the_new_enrollments_rewards() -> Resu
         api::expire_challenges(&mut runtime, &core(), 2016).await?,
         1
     );
-    at_height(&mut runtime, 2017).await?;
-    oracle.accrue_for(&mut runtime, &groups).await?;
     assert_eq!(
         api::settle_expired_challenges(&mut runtime, &core()).await??,
         1
     );
     assert!(api::is_node_in_agreement(&mut runtime, file, *host).await?);
-    at_height(&mut runtime, 2018).await?;
+    at_height(&mut runtime, 2017).await?;
     oracle.accrue_for(&mut runtime, &groups).await?;
     oracle.claim(&mut runtime, *host, signer).await?;
     Ok(())
 }
 
 #[tokio::test]
-async fn missed_enrollments_stop_earning_even_behind_the_expiry_queue() -> Result<()> {
-    check_queued_cutoff(false).await
+async fn all_missed_enrollments_stop_earning_after_the_deadline() -> Result<()> {
+    check_simultaneous_misses(false).await
 }
 
 #[tokio::test]
-async fn a_queued_last_replica_miss_reduces_actual_emission_funding() -> Result<()> {
-    check_queued_cutoff(true).await
+async fn a_last_replica_miss_reduces_actual_emission_funding() -> Result<()> {
+    check_simultaneous_misses(true).await
 }
 
-async fn check_queued_cutoff(last_replica: bool) -> Result<()> {
+async fn check_simultaneous_misses(last_replica: bool) -> Result<()> {
     let (mut runtime, _dir, _name) = test_runtime().await?;
     let keys: Vec<_> = (0..3).map(|_| random_x_only_pubkey()).collect();
-    let due_files = SETTLEMENT_BATCH + 1;
+    let due_files = 129;
     let fixture = StorageFixture::new(&mut runtime, due_files + 1, &keys).await?;
     let reserved = fixture
         .requirements
@@ -270,14 +263,11 @@ async fn check_queued_cutoff(last_replica: bool) -> Result<()> {
             }
             issue_height += 2016;
             at_height(&mut runtime, issue_height).await?;
-            // Drain both bounded workers before constructing the target deadline.
-            for _ in 0..8 {
-                let expired = api::expire_challenges(&mut runtime, &core(), issue_height).await?;
-                let settled = api::settle_expired_challenges(&mut runtime, &core()).await??;
-                if expired == 0 && settled == 0 {
-                    break;
-                }
-            }
+            assert_eq!(
+                api::expire_challenges(&mut runtime, &core(), issue_height).await?,
+                due_files as u64
+            );
+            api::settle_expired_challenges(&mut runtime, &core()).await??;
             assert!(!api::has_storage_obligations(&mut runtime, *peer).await?);
         }
     }
@@ -303,13 +293,12 @@ async fn check_queued_cutoff(last_replica: bool) -> Result<()> {
     oracle.accrue_for(&mut runtime, &groups).await?;
     assert_eq!(
         api::expire_challenges(&mut runtime, &core(), deadline).await?,
-        SETTLEMENT_BATCH as u64
+        due_files as u64
     );
-    let active = api::get_active_challenges(&mut runtime).await?;
-    assert_eq!(active.len(), 1);
+    assert!(api::get_active_challenges(&mut runtime).await?.is_empty());
     assert_eq!(
         api::settle_expired_challenges(&mut runtime, &core()).await??,
-        SETTLEMENT_BATCH as u64
+        due_files as u64
     );
     let bond_after = staking::get_stake(&mut runtime, &hosts[0].to_string())
         .await?
@@ -317,15 +306,16 @@ async fn check_queued_cutoff(last_replica: bool) -> Result<()> {
         .stake;
     assert!(bond_after >= reserved);
 
-    // All challenged files missed the same deadline, including the challenge the worker has
-    // yet to visit. Host zero still earns its full share on the unchallenged file.
+    // Only the unchallenged file still pays the original host.
     for (_, count, earning) in &mut groups[..due_files] {
         *count -= 1;
         earning.remove(0);
     }
     at_height(&mut runtime, deadline + 1).await?;
     oracle.accrue_for(&mut runtime, &groups).await?;
-    assert!(!api::is_node_in_agreement(&mut runtime, &active[0].agreement_id, hosts[0]).await?);
+    for file in &fixture.agreements[..due_files] {
+        assert!(!api::is_node_in_agreement(&mut runtime, file, hosts[0]).await?);
+    }
     assert!(
         api::is_node_in_agreement(&mut runtime, &fixture.agreements[due_files], hosts[0]).await?
     );
@@ -336,11 +326,11 @@ async fn check_queued_cutoff(last_replica: bool) -> Result<()> {
     }
     assert_eq!(
         api::expire_challenges(&mut runtime, &core(), deadline + 1).await?,
-        1
+        0
     );
     assert_eq!(
         api::settle_expired_challenges(&mut runtime, &core()).await??,
-        1
+        0
     );
     at_height(&mut runtime, deadline + 2).await?;
     oracle.accrue_for(&mut runtime, &groups).await?;
@@ -506,15 +496,13 @@ async fn storage_funding_is_height_bound_capped_and_core_only() -> Result<()> {
 }
 
 #[tokio::test]
-async fn exhaustion_during_preparation_and_folding_preserves_earned_rewards() -> Result<()> {
+async fn concurrent_exhaustions_reweight_a_shared_file_and_preserve_earned_rewards() -> Result<()> {
     let (mut runtime, _dir, _name) = test_runtime().await?;
-    let keys: Vec<_> = (0..SETTLEMENT_BATCH + 2)
-        .map(|_| random_x_only_pubkey())
-        .collect();
+    let keys: Vec<_> = (0..130).map(|_| random_x_only_pubkey()).collect();
     let fixture = StorageFixture::new(&mut runtime, 1, &keys).await?;
     fixture.join(&mut runtime, Decimal::from("1000")).await?;
     let mut extra_files = Vec::new();
-    for (offset, victim) in [(1, 1usize), (2, SETTLEMENT_BATCH)] {
+    for (offset, victim) in [(1, 1usize), (2, 128)] {
         let file = api::create_agreement(
             &mut runtime,
             &fixture.hosts[victim].1,
@@ -536,14 +524,14 @@ async fn exhaustion_during_preparation_and_folding_preserves_earned_rewards() ->
             &fixture.hosts[victim].1,
             &file,
             fixture.hosts[victim].0,
-            offset,
+            0,
             valid_seed_field(offset).bytes.to_vec(),
         )
         .await??;
         extra_files.push(file);
     }
     fixture.challenge(&mut runtime, 0, 0).await?;
-    for index in [0, 1, SETTLEMENT_BATCH] {
+    for index in [1, 128] {
         staking::slash(
             &mut runtime,
             &core(),
@@ -553,95 +541,68 @@ async fn exhaustion_during_preparation_and_folding_preserves_earned_rewards() ->
         .await??;
     }
     let mut oracle = Oracle::default();
-    let mut cutoffs = BTreeMap::new();
-    let mut saw_pending_removal = false;
-    let mut saw_applied = false;
-    for height in 2016..=2030 {
-        at_height(&mut runtime, height).await?;
-        oracle.accrue(&mut runtime).await?;
-        if height == 2017 {
+    at_height(&mut runtime, 2016).await?;
+    oracle.accrue(&mut runtime).await?;
+    let file = &fixture.agreements[0];
+    for replay in [false, true] {
+        if !replay {
             runtime.storage.savepoint().await?;
-            api::expire_challenges(&mut runtime, &core(), height).await?;
-            api::settle_expired_challenges(&mut runtime, &core()).await??;
-            assert!(
-                !api::is_node_in_agreement(
-                    &mut runtime,
-                    &fixture.agreements[0],
-                    fixture.hosts[0].0
-                )
+        }
+        assert_eq!(
+            api::expire_challenges(&mut runtime, &core(), 2016).await?,
+            3
+        );
+        assert_eq!(
+            api::settle_expired_challenges(&mut runtime, &core()).await??,
+            3
+        );
+        for index in [0, 1, 128] {
+            let id = fixture.hosts[index].0;
+            assert!(!api::is_node_in_agreement(&mut runtime, file, id).await?);
+            assert!(!api::has_storage_obligations(&mut runtime, id).await?);
+        }
+        assert_eq!(
+            api::get_agreement_nodes(&mut runtime, file)
                 .await?
-            );
-            api::claim_rewards(&mut runtime, &fixture.hosts[SETTLEMENT_BATCH + 1].1).await??;
+                .iter()
+                .filter(|m| m.active)
+                .count(),
+            127
+        );
+        oracle.check(&mut runtime).await?;
+        if !replay {
+            api::claim_rewards(&mut runtime, &fixture.hosts[1].1).await??;
             runtime.storage.rollback().await?;
-            assert!(
-                api::is_node_in_agreement(&mut runtime, &fixture.agreements[0], fixture.hosts[0].0)
-                    .await?
-            );
             runtime = Runtime::new_with(
                 runtime.engine.clone(),
                 Runtime::new_linkers(&runtime.engine)?,
                 runtime.component_cache.clone(),
                 Storage::builder()
-                    .height(height)
+                    .height(2016)
                     .conn(runtime.get_storage_conn())
                     .build(),
             )
             .await?;
+            assert_eq!(
+                api::get_agreement_nodes(&mut runtime, file)
+                    .await?
+                    .iter()
+                    .filter(|m| m.active)
+                    .count(),
+                130
+            );
             oracle.check(&mut runtime).await?;
         }
-        api::expire_challenges(&mut runtime, &core(), height).await?;
-        assert!(
-            api::settle_expired_challenges(&mut runtime, &core()).await??
-                <= 2 * SETTLEMENT_BATCH as u64
-        );
-        for index in [0, 1, SETTLEMENT_BATCH] {
-            let (node, signer) = &fixture.hosts[index];
-            if api::is_bond_cleanup_pending(&mut runtime, *node).await? {
-                let earned = oracle.earned.get(node).cloned().unwrap_or_default();
-                assert_eq!(cutoffs.entry(*node).or_insert(earned.clone()), &earned);
-                assert!(
-                    staking::add_stake(&mut runtime, signer, Decimal::from("1"))
-                        .await?
-                        .is_err()
-                );
-                oracle.claim(&mut runtime, *node, signer).await?;
-            }
-        }
-        if api::is_node_in_agreement(&mut runtime, &fixture.agreements[0], fixture.hosts[0].0)
-            .await?
-        {
-            saw_pending_removal = true;
-            assert_eq!(
-                api::leave_agreement(&mut runtime, &fixture.hosts[5].1, &fixture.agreements[0])
-                    .await?,
-                Err(Error::Message(
-                    "agreement reward cleanup in progress".into()
-                ))
-            );
-        } else {
-            saw_applied = true;
-        }
-        // A change in another file can settle a host whose prepared delta has
-        // already taken effect but has not yet been folded by the cleanup budget.
-        if height == 2017 {
-            api::join_agreement(
-                &mut runtime,
-                &fixture.hosts[SETTLEMENT_BATCH + 1].1,
-                &extra_files[0],
-            )
-            .await??;
-        }
-        oracle.check(&mut runtime).await?;
     }
-    assert!(saw_pending_removal && saw_applied);
-    for index in [0, 1, SETTLEMENT_BATCH] {
-        let (node, signer) = &fixture.hosts[index];
-        assert!(!api::is_bond_cleanup_pending(&mut runtime, *node).await?);
-        assert!(!api::is_node_in_agreement(&mut runtime, &fixture.agreements[0], *node).await?);
+    at_height(&mut runtime, 2017).await?;
+    oracle.accrue(&mut runtime).await?;
+    api::join_agreement(&mut runtime, &fixture.hosts[129].1, &extra_files[0]).await??;
+    for index in [0, 1, 128] {
+        let (_, signer) = &fixture.hosts[index];
         staking::add_stake(&mut runtime, signer, Decimal::from("1000")).await??;
-        api::join_agreement(&mut runtime, signer, &fixture.agreements[0]).await??;
+        api::join_agreement(&mut runtime, signer, file).await??;
     }
-    at_height(&mut runtime, 2031).await?;
+    at_height(&mut runtime, 2018).await?;
     oracle.accrue(&mut runtime).await?;
     for (node, signer) in &fixture.hosts {
         oracle.claim(&mut runtime, *node, signer).await?;
