@@ -572,7 +572,7 @@ impl Guest for Filestorage {
             // only place it grows). Gives generate_challenges O(1) ordinal access.
             model.active_ids().push_back(agreement_id.clone());
 
-            // Only the activation join changes the status of all three memberships.
+            // Activation starts service for every pending member, including the threshold joiner.
             for (_, member) in model
                 .memberships()
                 .by_agreement_active(agreement_id.clone(), true)

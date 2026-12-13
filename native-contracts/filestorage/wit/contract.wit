@@ -143,6 +143,7 @@ world root {
   ) -> bool;
 
   // The base includes pending and challenge-only holds. Only active service earns a discount.
+  // Informational during calibration. Join admission still checks the reserved base.
   export get-host-portfolio: func(
     ctx: borrow<view-context>,
     node-id: u64

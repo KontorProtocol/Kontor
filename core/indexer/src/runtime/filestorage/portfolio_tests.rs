@@ -7,7 +7,7 @@ use crate::runtime::numerics::{add_decimal, mul_decimal, sub_decimal};
 use crate::runtime::staking::api as staking;
 use crate::runtime::wit::Signer;
 use crate::runtime::{Decimal, Runtime};
-use crate::test_utils::test_runtime;
+use crate::test_utils::{make_descriptor, test_runtime};
 
 async fn check_portfolios(runtime: &mut Runtime, fixture: &StorageFixture) -> Result<()> {
     let active = api::get_all_active_agreements(runtime).await?;
@@ -128,4 +128,37 @@ async fn portfolio_follows_miss_exhaustion_and_rollback() -> Result<()> {
         check_portfolios(&mut runtime, &fixture).await?;
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn last_active_miss_preserves_the_pending_base_without_a_discount() -> Result<()> {
+    let (mut runtime, _dir, _name) = test_runtime().await?;
+    let keys: Vec<_> = (0..3).map(|_| random_x_only_pubkey()).collect();
+    let fixture = StorageFixture::new(&mut runtime, 1, &keys).await?;
+    let core = Signer::Core(Box::new(Signer::Nobody));
+    let (node, signer) = &fixture.hosts[0];
+    for (_, host) in &fixture.hosts {
+        staking::add_stake(&mut runtime, host, Decimal::from("1000")).await??;
+        api::join_agreement(&mut runtime, host, &fixture.agreements[0]).await??;
+    }
+    fixture.challenge(&mut runtime, 0, 0).await?;
+    // Reserve a new file late enough that its activation window stays open past the proof deadline.
+    at_height(&mut runtime, 2015).await?;
+    let pending = api::create_agreement(
+        &mut runtime,
+        signer,
+        make_descriptor("later".into(), vec![1; 32], 16, 100, "later.txt".into()),
+    )
+    .await??
+    .agreement_id;
+    api::join_agreement(&mut runtime, signer, &pending).await??;
+    at_height(&mut runtime, 2016).await?;
+    api::expire_challenges(&mut runtime, &core, 2016).await?;
+    api::settle_expired_challenges(&mut runtime, &core).await??;
+    let p = api::get_host_portfolio(&mut runtime, *node).await??;
+    let file = api::get_agreement(&mut runtime, &pending).await?.unwrap();
+    assert_eq!(file.status, api::AgreementStatus::Pending);
+    assert_eq!(p.active_files, 0);
+    assert_eq!(p.reserved_base, file.required_collateral);
+    check_portfolios(&mut runtime, &fixture).await
 }
