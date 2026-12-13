@@ -33,9 +33,10 @@ pub(crate) use storage_state_v1::state_callbacks;
 pub(crate) use storage_v1::{key_callbacks, point_callbacks, row_callbacks};
 
 use std::mem::take;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
+use libsql::params::IntoParams;
 use libsql::{Connection, Row, Rows, Statement, Value, de::from_row, params};
 use stdlib::{next_element, subtree_end};
 
@@ -45,14 +46,14 @@ use crate::database::types::ContractStateRow;
 // SQLite retains bound blobs after reset. One page covers small keys and records.
 const MAX_CACHED_BINDING_BYTES: usize = 4096;
 
-struct PreparedRead {
+pub(in crate::database) struct StatementSlot {
     conn: Connection,
     sql: &'static str,
     idle: Mutex<Option<Statement>>,
 }
 
-impl PreparedRead {
-    fn new(conn: &Connection, sql: &'static str) -> Self {
+impl StatementSlot {
+    pub(in crate::database) fn new(conn: &Connection, sql: &'static str) -> Self {
         Self {
             conn: conn.clone(),
             sql,
@@ -69,18 +70,100 @@ impl PreparedRead {
             .take();
         match idle {
             Some(statement) => Ok(statement),
-            None => self.conn.prepare(self.sql).await,
+            None => {
+                #[cfg(test)]
+                read_tests::record_prepare();
+                self.conn.prepare(self.sql).await
+            }
         }
     }
 
-    // Only successful reads return here, after all Row and Rows handles have been dropped.
-    fn recycle(&self, statement: Statement, path_len: usize) {
-        if path_len <= MAX_CACHED_BINDING_BYTES {
+    // Only successful operations return here, after all Row and Rows handles have been dropped.
+    fn recycle(&self, statement: Statement, bound_bytes: usize) {
+        if bound_bytes <= MAX_CACHED_BINDING_BYTES {
             statement.reset();
             self.idle
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .replace(statement);
+        }
+    }
+
+    pub(in crate::database) async fn first<T>(
+        &self,
+        params: impl IntoParams,
+        bound_bytes: usize,
+        read: impl FnOnce(&Row) -> libsql::Result<T>,
+    ) -> libsql::Result<Option<T>> {
+        let statement = self.checkout().await?;
+        let mut rows = statement.query(params).await?;
+        let value = rows.next().await?.as_ref().map(read).transpose()?;
+        drop(rows);
+        self.recycle(statement, bound_bytes);
+        Ok(value)
+    }
+
+    async fn execute_integers(&self, params: impl IntoParams) -> libsql::Result<()> {
+        let statement = self.checkout().await?;
+        statement.execute(params).await?;
+        self.recycle(statement, 0);
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Scan {
+    slot: Option<Arc<StatementSlot>>,
+    bound_bytes: usize,
+    statement: Option<Statement>,
+    rows: Option<Rows>,
+}
+
+impl Scan {
+    fn pooled(slot: Arc<StatementSlot>, lower: &[u8], upper: &[u8]) -> Self {
+        Self {
+            slot: Some(slot),
+            bound_bytes: lower.len().saturating_add(upper.len()),
+            statement: None,
+            rows: None,
+        }
+    }
+
+    async fn next<T>(
+        &mut self,
+        decode: impl FnOnce(&Row) -> libsql::Result<T>,
+    ) -> libsql::Result<Option<T>> {
+        // Only restore the handle after a successful step and copy. Cancellation
+        // or a driver error must discard it even when the owner is dropped.
+        let statement = self.statement.take();
+        let value = self
+            .rows
+            .as_mut()
+            .unwrap()
+            .next()
+            .await?
+            .as_ref()
+            .map(decode)
+            .transpose()?;
+        self.statement = statement;
+        Ok(value)
+    }
+
+    async fn start(&mut self, params: Vec<(String, Value)>) -> libsql::Result<()> {
+        let statement = self.slot.as_ref().unwrap().checkout().await?;
+        self.rows = Some(statement.query(params).await?);
+        self.statement = Some(statement);
+        Ok(())
+    }
+}
+
+impl Drop for Scan {
+    fn drop(&mut self) {
+        // keys().next() can abandon a live scan. Release its snapshot without
+        // fetching any more keys before handing the statement to another cursor.
+        self.rows = None;
+        if let (Some(slot), Some(statement)) = (&self.slot, self.statement.take()) {
+            slot.recycle(statement, self.bound_bytes);
         }
     }
 }
@@ -103,6 +186,13 @@ fn live_paths_scan(
     order: Option<&str>,
     limit: Option<u64>,
 ) -> (String, Vec<(String, Value)>) {
+    (
+        live_scan_sql(projection, lo_cmp, hi.is_some(), order, limit),
+        scan_params(contract_id, lo, hi),
+    )
+}
+
+fn scan_params(contract_id: u64, lo: Vec<u8>, hi: Option<Vec<u8>>) -> Vec<(String, Value)> {
     let mut params = vec![
         (":lo".to_string(), Value::Blob(lo)),
         (
@@ -110,13 +200,20 @@ fn live_paths_scan(
             Value::Integer(contract_id as i64),
         ),
     ];
-    let hi_clause = match hi {
-        Some(hi) => {
-            params.push((":hi".to_string(), Value::Blob(hi)));
-            " AND cs.path < :hi"
-        }
-        None => "",
-    };
+    if let Some(hi) = hi {
+        params.push((":hi".to_string(), Value::Blob(hi)));
+    }
+    params
+}
+
+fn live_scan_sql(
+    projection: LiveProjection,
+    lo_cmp: &str,
+    bounded: bool,
+    order: Option<&str>,
+    limit: Option<u64>,
+) -> String {
+    let hi_clause = if bounded { " AND cs.path < :hi" } else { "" };
     let order = order.map(|o| format!(" ORDER BY {o}")).unwrap_or_default();
     let limit = limit.map(|n| format!(" LIMIT {n}")).unwrap_or_default();
     let select = match projection {
@@ -131,11 +228,10 @@ fn live_paths_scan(
     } else {
         ""
     };
-    let sql = format!(
+    format!(
         "SELECT {select} FROM current_contract_state AS cs{join} \
          WHERE cs.contract_id = :contract_id AND cs.path {lo_cmp} :lo{hi_clause}{order}{limit}"
-    );
-    (sql, params)
+    )
 }
 
 pub async fn insert_contract_state(conn: &Connection, row: ContractStateRow) -> Result<u64, Error> {
@@ -236,15 +332,12 @@ pub async fn live_deposit_gas_sum(conn: &Connection, signer_id: u64) -> Result<u
 // Off-checkpoint, reconstructible. The token's per-debit floor check reads
 // `footprint_cache_get` (O(1)) instead of `live_deposit_gas_sum`.
 
+const FOOTPRINT_TOTAL: &str = "SELECT total_gas FROM depositor_footprint WHERE depositor = ?";
+
 /// The cached floor total (integer gas) for a depositor, or `None` if they
 /// collateralize nothing (absence ⇔ zero).
 pub async fn footprint_cache_get(conn: &Connection, depositor: u64) -> Result<Option<u64>, Error> {
-    let mut rows = conn
-        .query(
-            "SELECT total_gas FROM depositor_footprint WHERE depositor = ?",
-            [depositor],
-        )
-        .await?;
+    let mut rows = conn.query(FOOTPRINT_TOTAL, [depositor]).await?;
     match rows.next().await? {
         // `total_gas` is stored as SQLite INTEGER (i64). A NEGATIVE value can only
         // mean the cache desynced from truth (an accounting bug) — read it as i64 and
@@ -292,6 +385,39 @@ pub async fn footprint_cache_set(
     Ok(())
 }
 
+struct FootprintWriter {
+    add: StatementSlot,
+    prune: StatementSlot,
+}
+
+impl FootprintWriter {
+    fn new(conn: &Connection) -> Self {
+        Self {
+            add: StatementSlot::new(
+                conn,
+                "INSERT INTO depositor_footprint (depositor, total_gas) VALUES (:d, max(0, :delta)) \
+                 ON CONFLICT(depositor) DO UPDATE SET total_gas = max(0, total_gas + :delta)",
+            ),
+            prune: StatementSlot::new(
+                conn,
+                "DELETE FROM depositor_footprint WHERE depositor = :d AND total_gas = 0",
+            ),
+        }
+    }
+
+    async fn apply(&self, depositor: u64, delta: i64) -> Result<(), Error> {
+        self.add
+            .execute_integers(libsql::named_params! { ":d": depositor, ":delta": delta })
+            .await?;
+        if delta < 0 {
+            self.prune
+                .execute_integers(libsql::named_params! { ":d": depositor })
+                .await?;
+        }
+        Ok(())
+    }
+}
+
 /// Atomically add `delta` gas to a depositor's cached floor — the incremental
 /// write-path maintenance. One `total_gas = max(0, total_gas + :delta)` UPSERT, no
 /// read-modify-write. `total_gas` is Σ live deposits, so it is non-negative BY
@@ -307,20 +433,7 @@ pub async fn footprint_cache_add(
     depositor: u64,
     delta: i64,
 ) -> Result<(), Error> {
-    conn.execute(
-        "INSERT INTO depositor_footprint (depositor, total_gas) VALUES (:d, max(0, :delta)) \
-         ON CONFLICT(depositor) DO UPDATE SET total_gas = max(0, total_gas + :delta)",
-        libsql::named_params! { ":d": depositor, ":delta": delta },
-    )
-    .await?;
-    if delta < 0 {
-        conn.execute(
-            "DELETE FROM depositor_footprint WHERE depositor = :d AND total_gas = 0",
-            libsql::named_params! { ":d": depositor },
-        )
-        .await?;
-    }
-    Ok(())
+    FootprintWriter::new(conn).apply(depositor, delta).await
 }
 
 /// Rebuild the WHOLE footprint cache from live state in ONE pass: clear it, then a

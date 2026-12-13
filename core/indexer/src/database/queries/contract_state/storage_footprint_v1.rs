@@ -3,7 +3,7 @@ use std::sync::Arc;
 use libsql::{Connection, Value, named_params};
 
 use super::{
-    Error, LIVE_DEPOSIT, PreparedRead, footprint_cache_add, footprint_cache_set,
+    Error, FOOTPRINT_TOTAL, FootprintWriter, LIVE_DEPOSIT, StatementSlot, footprint_cache_set,
     footprint_rebuild_all, live_deposit_gas_sum, read_deposit,
 };
 use crate::database::queries::{FOOTPRINT_BUILT_KEY, get_meta_u64, set_meta_u64};
@@ -12,29 +12,19 @@ use crate::protocol::storage_footprint::FootprintCallbacks;
 pub(crate) fn footprint_callbacks(conn: &Connection) -> FootprintCallbacks {
     (
         {
-            let conn = conn.clone();
+            let total = Arc::new(StatementSlot::new(conn, FOOTPRINT_TOTAL));
             Arc::new(move |depositor| {
-                let conn = conn.clone();
+                let total = total.clone();
                 Box::pin(async move {
-                    let result: Result<_, Error> = async {
-                        let mut rows = conn
-                            .query(
-                                "SELECT total_gas FROM depositor_footprint WHERE depositor = ?",
-                                [depositor],
-                            )
-                            .await?;
-                        match rows.next().await? {
-                            Some(row) => Ok(Some(row.get::<i64>(0)?)),
-                            None => Ok(None),
-                        }
-                    }
-                    .await;
-                    result.map_err(|error| error.to_string())
+                    total
+                        .first([depositor], 0, |row| row.get::<i64>(0))
+                        .await
+                        .map_err(|error| Error::from(error).to_string())
                 })
             })
         },
         {
-            let deposit = Arc::new(PreparedRead::new(conn, LIVE_DEPOSIT));
+            let deposit = Arc::new(StatementSlot::new(conn, LIVE_DEPOSIT));
             Arc::new(move |contract_id, path| {
                 let deposit = deposit.clone();
                 Box::pin(async move {
@@ -54,12 +44,11 @@ pub(crate) fn footprint_callbacks(conn: &Connection) -> FootprintCallbacks {
             })
         },
         {
-            let conn = conn.clone();
+            let writer = Arc::new(FootprintWriter::new(conn));
             Arc::new(move |depositor, delta| {
-                let conn = conn.clone();
+                let writer = writer.clone();
                 Box::pin(async move {
-                    let result: Result<_, Error> =
-                        footprint_cache_add(&conn, depositor, delta).await;
+                    let result: Result<_, Error> = writer.apply(depositor, delta).await;
                     result.map_err(|error| error.to_string())
                 })
             })

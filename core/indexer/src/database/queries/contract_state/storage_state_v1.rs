@@ -1,12 +1,15 @@
 use std::mem::take;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use libsql::params::IntoParams;
-use libsql::{Connection, Error as DriverError, Rows, Statement, Value, params};
+use libsql::{Connection, Error as DriverError, Statement, Value, params};
 
 #[cfg(test)]
 use super::traversal_probe;
-use super::{Error, LiveProjection, MAX_CACHED_BINDING_BYTES, live_paths_scan};
+use super::{
+    Error, LiveProjection, MAX_CACHED_BINDING_BYTES, Scan, StatementSlot, live_scan_sql,
+    scan_params,
+};
 use crate::protocol::storage_rows::CursorOwner;
 use crate::protocol::storage_state::{StateCallbacks, StateWrite};
 
@@ -58,11 +61,14 @@ impl StateWriter {
     }
 }
 
+static SUBTREE: LazyLock<String> =
+    LazyLock::new(|| live_scan_sql(LiveProjection::Deposits, ">=", true, Some("cs.path"), None));
+static EXISTS: LazyLock<String> =
+    LazyLock::new(|| live_scan_sql(LiveProjection::Exists, ">=", true, None, Some(1)));
+
 struct SubtreeOwner {
-    conn: Connection,
-    sql: String,
+    scan: Scan,
     params: Vec<(String, Value)>,
-    rows: Option<Rows>,
 }
 
 fn driver_error(error: DriverError) -> String {
@@ -74,28 +80,17 @@ pub(crate) fn state_callbacks(conn: &Connection) -> StateCallbacks {
         conn: conn.clone(),
         idle: Mutex::default(),
     });
-    let scan_conn = conn.clone();
-    let exists_conn = conn.clone();
+    let subtree = Arc::new(StatementSlot::new(conn, &SUBTREE));
+    let exists = Arc::new(StatementSlot::new(conn, &EXISTS));
     (
         Arc::new(move |row| {
             let writer = writer.clone();
             Box::pin(async move { writer.write(row).await.map_err(driver_error) })
         }),
         Arc::new(move |contract_id, lower, upper| {
-            let (sql, params) = live_paths_scan(
-                LiveProjection::Deposits,
-                ">=",
-                contract_id,
-                lower,
-                Some(upper),
-                Some("cs.path"),
-                None,
-            );
             Box::new(SubtreeOwner {
-                conn: scan_conn.clone(),
-                sql,
-                params,
-                rows: None,
+                scan: Scan::pooled(subtree.clone(), &lower, &upper),
+                params: scan_params(contract_id, lower, Some(upper)),
             })
         }),
         Arc::new(|owner| {
@@ -103,21 +98,16 @@ pub(crate) fn state_callbacks(conn: &Connection) -> StateCallbacks {
                 let mut owner = owner.downcast::<SubtreeOwner>().map_err(|_| {
                     "StorageV1 received a subtree owned by another adapter".to_owned()
                 })?;
-                if owner.rows.is_none() {
-                    let params = take(&mut owner.params);
-                    owner.rows = Some(
-                        owner
-                            .conn
-                            .query(&owner.sql, params)
-                            .await
-                            .map_err(driver_error)?,
-                    );
+                if owner.scan.rows.is_none() {
+                    owner
+                        .scan
+                        .start(take(&mut owner.params))
+                        .await
+                        .map_err(driver_error)?;
                 }
-                let Some(row) = owner
-                    .rows
-                    .as_mut()
-                    .unwrap()
-                    .next()
+                let Some(metadata) = owner
+                    .scan
+                    .next(|row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
                     .await
                     .map_err(driver_error)?
                 else {
@@ -125,29 +115,19 @@ pub(crate) fn state_callbacks(conn: &Connection) -> StateCallbacks {
                 };
                 #[cfg(test)]
                 traversal_probe::record();
-                let metadata = (
-                    row.get(0).map_err(driver_error)?,
-                    row.get(1).map_err(driver_error)?,
-                    row.get(2).map_err(driver_error)?,
-                    row.get(3).map_err(driver_error)?,
-                );
                 Ok(Some((owner as CursorOwner, metadata)))
             })
         }),
         Arc::new(move |contract_id, lower, upper| {
-            let conn = exists_conn.clone();
+            let exists = exists.clone();
             Box::pin(async move {
-                let (sql, params) = live_paths_scan(
-                    LiveProjection::Exists,
-                    ">=",
-                    contract_id,
-                    lower,
-                    Some(upper),
-                    None,
-                    Some(1),
-                );
-                let mut rows = conn.query(&sql, params).await.map_err(driver_error)?;
-                Ok(rows.next().await.map_err(driver_error)?.is_some())
+                let bound_bytes = lower.len().saturating_add(upper.len());
+                let params = scan_params(contract_id, lower, Some(upper));
+                Ok(exists
+                    .first(params, bound_bytes, |_| Ok(()))
+                    .await
+                    .map_err(driver_error)?
+                    .is_some())
             })
         }),
     )
