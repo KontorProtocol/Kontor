@@ -6,6 +6,8 @@ use super::pagination::{PageOptions, PageSource, get_paginated};
 use crate::database::types::{ContractProvenanceRow, ContractQuery, ContractRow};
 use crate::runtime::ContractAddress;
 
+pub(in crate::database) const CONTRACT_BYTES: &str = "SELECT bytes FROM contracts WHERE id = ?";
+
 /// Append one entry to a contract's build-provenance log (publish seeds the
 /// first; `UpdateProvenance` appends). Append-only — never updates in place.
 pub async fn insert_contract_provenance(
@@ -182,9 +184,7 @@ pub async fn get_contract_bytes_by_id(
     conn: &Connection,
     id: u64,
 ) -> Result<Option<Vec<u8>>, Error> {
-    let mut rows = conn
-        .query("SELECT bytes FROM contracts WHERE id = ?", params![id])
-        .await?;
+    let mut rows = conn.query(CONTRACT_BYTES, params![id]).await?;
     Ok(rows.next().await?.map(|r| r.get(0)).transpose()?)
 }
 

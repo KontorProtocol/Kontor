@@ -1,21 +1,21 @@
 use std::mem::take;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use libsql::{Connection, Error as DriverError, Row, Rows, Statement, Value, params};
 
 #[cfg(test)]
 use super::traversal_probe;
 use super::{
-    BudgetedStorageValue, Error, LiveProjection, POINT_METADATA, PreparedRead, SELECTED_VALUE,
-    StorageValueReader, live_paths_scan,
+    BudgetedStorageValue, Error, LiveProjection, POINT_METADATA, SELECTED_VALUE, Scan,
+    StatementSlot, StorageValueReader, live_paths_scan, live_scan_sql, scan_params,
 };
 use crate::protocol::storage_keys::{KeyCallbacks, KeyRange};
 use crate::protocol::storage_point::PointCallbacks;
 use crate::protocol::storage_rows::{CursorOwner, RowCallbacks};
 
 struct PointReader {
-    metadata: PreparedRead,
-    values: PreparedRead,
+    metadata: StatementSlot,
+    values: StatementSlot,
 }
 
 struct PointOwner {
@@ -35,8 +35,8 @@ fn point_owner(value: CursorOwner) -> Result<Box<PointOwner>, String> {
 
 pub(crate) fn point_callbacks(conn: &Connection) -> PointCallbacks {
     let reader = Arc::new(PointReader {
-        metadata: PreparedRead::new(conn, POINT_METADATA),
-        values: PreparedRead::new(conn, SELECTED_VALUE),
+        metadata: StatementSlot::new(conn, POINT_METADATA),
+        values: StatementSlot::new(conn, SELECTED_VALUE),
     });
     (
         Arc::new(move |contract_id, path| {
@@ -100,13 +100,49 @@ pub(crate) fn point_callbacks(conn: &Connection) -> PointCallbacks {
     )
 }
 
+static FORWARD_KEYS: LazyLock<String> =
+    LazyLock::new(|| live_scan_sql(LiveProjection::Keys, ">", true, Some("cs.path"), None));
+
 struct KeyOwner {
     conn: Connection,
     contract_id: u64,
     descending: bool,
     range: KeyRange,
-    rows: Option<Rows>,
-    statement: Option<Statement>,
+    scan: Scan,
+}
+
+impl KeyOwner {
+    async fn start(&mut self) -> libsql::Result<()> {
+        let (lo, inclusive, hi) = &self.range;
+        let params = scan_params(self.contract_id, lo.clone(), hi.clone());
+        if self.scan.slot.is_some() {
+            return self.scan.start(params).await;
+        }
+
+        let statement = match self.scan.statement.take() {
+            Some(statement) => {
+                statement.reset();
+                statement
+            }
+            None => {
+                let sql = live_scan_sql(
+                    LiveProjection::Keys,
+                    if *inclusive { ">=" } else { ">" },
+                    hi.is_some(),
+                    Some(if self.descending {
+                        "cs.path DESC"
+                    } else {
+                        "cs.path"
+                    }),
+                    None,
+                );
+                self.conn.prepare(&sql).await?
+            }
+        };
+        self.scan.rows = Some(statement.query(params).await?);
+        self.scan.statement = Some(statement);
+        Ok(())
+    }
 }
 
 fn key_owner(value: CursorOwner) -> Result<Box<KeyOwner>, String> {
@@ -116,56 +152,38 @@ fn key_owner(value: CursorOwner) -> Result<Box<KeyOwner>, String> {
 }
 
 pub(crate) fn key_callbacks(conn: &Connection) -> KeyCallbacks {
+    let forward = Arc::new(StatementSlot::new(conn, &FORWARD_KEYS));
     let conn = conn.clone();
     (
         Arc::new(move |contract_id, range, descending| {
+            let scan = match (&range, descending) {
+                ((lo, false, Some(hi)), false) => Scan::pooled(forward.clone(), lo, hi),
+                _ => Scan::default(),
+            };
             Box::new(KeyOwner {
                 conn: conn.clone(),
                 contract_id,
                 descending,
                 range,
-                rows: None,
-                statement: None,
+                scan,
             })
         }),
         Arc::new(|owner| {
             Box::pin(async move {
                 let mut owner = key_owner(owner)?;
-                let mut rows = match owner.rows.take() {
-                    Some(rows) => rows,
-                    None => {
-                        let (sql, params) = live_paths_scan(
-                            LiveProjection::Keys,
-                            if owner.range.1 { ">=" } else { ">" },
-                            owner.contract_id,
-                            owner.range.0.clone(),
-                            owner.range.2.clone(),
-                            Some(if owner.descending {
-                                "cs.path DESC"
-                            } else {
-                                "cs.path"
-                            }),
-                            None,
-                        );
-                        let prepared = match owner.statement.take() {
-                            Some(statement) => {
-                                statement.reset();
-                                statement
-                            }
-                            None => owner.conn.prepare(&sql).await.map_err(driver_error)?,
-                        };
-                        let rows = prepared.query(params).await.map_err(driver_error)?;
-                        owner.statement = Some(prepared);
-                        rows
-                    }
-                };
-                let Some(row) = rows.next().await.map_err(driver_error)? else {
+                if owner.scan.rows.is_none() {
+                    owner.start().await.map_err(driver_error)?;
+                }
+                let Some(full) = owner
+                    .scan
+                    .next(|row| row.get(0))
+                    .await
+                    .map_err(driver_error)?
+                else {
                     return Ok(None);
                 };
                 #[cfg(test)]
                 traversal_probe::record();
-                let full = row.get(0).map_err(driver_error)?;
-                owner.rows = Some(rows);
                 Ok(Some((owner as CursorOwner, full)))
             })
         }),
@@ -173,10 +191,14 @@ pub(crate) fn key_callbacks(conn: &Connection) -> KeyCallbacks {
             let mut owner = key_owner(owner)?;
             // The first forward skip changes the SQL comparison; later seeks
             // retain and reset the prepared statement, including reverse scans.
-            if owner.range.1 != range.1 {
-                owner.statement = None;
+            if owner.scan.slot.is_some()
+                || owner.range.1 != range.1
+                || owner.range.2.is_some() != range.2.is_some()
+            {
+                owner.scan = Scan::default();
+            } else {
+                owner.scan.rows = None;
             }
-            owner.rows = None;
             owner.range = range;
             Ok(owner as CursorOwner)
         }),

@@ -4,7 +4,7 @@ use libsql::{Connection, Error as DriverError, Value, de::from_row, params};
 use serde::Deserialize;
 
 use super::queries::{
-    Error, create_contract_signer, get_contract_bytes_by_id, get_contract_provenance_publisher,
+    CONTRACT_BYTES, Error, StatementSlot, create_contract_signer, get_contract_provenance_publisher,
 };
 use crate::protocol::storage_contracts::ContractCallbacks;
 
@@ -46,20 +46,25 @@ pub(crate) fn contract_callbacks(conn: &Connection) -> ContractCallbacks {
             })
         },
         {
-            let conn = conn.clone();
+            let find = Arc::new(StatementSlot::new(
+                conn,
+                "SELECT id FROM contracts WHERE name = :name AND height = :height AND tx_index = :tx_index",
+            ));
             Arc::new(move |(name, height, tx_index)| {
-                let conn = conn.clone();
+                let find = find.clone();
                 Box::pin(async move {
-                    let mut rows = conn.query(
-                        "SELECT id FROM contracts WHERE name = :name AND height = :height AND tx_index = :tx_index",
-                        ((":name", name), (":height", height), (":tx_index", tx_index)),
-                    ).await.map_err(driver_error)?;
-                    rows.next()
-                        .await
-                        .map_err(driver_error)?
-                        .map(|row| row.get(0))
-                        .transpose()
-                        .map_err(driver_error)
+                    let len = name.len();
+                    find.first(
+                        (
+                            (":name", name),
+                            (":height", height),
+                            (":tx_index", tx_index),
+                        ),
+                        len,
+                        |r| r.get(0),
+                    )
+                    .await
+                    .map_err(driver_error)
                 })
             })
         },
@@ -88,13 +93,14 @@ pub(crate) fn contract_callbacks(conn: &Connection) -> ContractCallbacks {
             })
         },
         {
-            let conn = conn.clone();
+            let bytes = Arc::new(StatementSlot::new(conn, CONTRACT_BYTES));
             Arc::new(move |id| {
-                let conn = conn.clone();
+                let bytes = bytes.clone();
                 Box::pin(async move {
-                    get_contract_bytes_by_id(&conn, id)
+                    bytes
+                        .first(params![id], 0, |r| r.get(0))
                         .await
-                        .map_err(|e| e.to_string())
+                        .map_err(driver_error)
                 })
             })
         },
