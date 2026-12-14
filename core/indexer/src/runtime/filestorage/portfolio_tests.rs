@@ -295,8 +295,9 @@ async fn blocked_full_withdrawal_can_be_cancelled_to_restore_exit_collateral() -
     fixture.challenge(&mut runtime, 2, 0).await?;
     let maturity = staking::begin_unstake(&mut runtime, host)
         .await??
-        .withdrawal_height
-        .unwrap();
+        .pending
+        .unwrap()
+        .matures_at;
     let atom = Decimal::from("0.000000000000000001");
     let after_exit = pending_floor(fixture.requirements[1])?;
     let remaining = sub_decimal(after_exit, atom)?;
@@ -330,7 +331,7 @@ async fn blocked_full_withdrawal_can_be_cancelled_to_restore_exit_collateral() -
             .is_err()
     );
     let before = staking::get_stake(&mut runtime, host).await?.unwrap();
-    assert_eq!(before.withdrawal_height, Some(maturity));
+    assert_eq!(before.pending.map(|r| r.matures_at), Some(maturity));
     assert_eq!(before.stake, remaining);
     let balance = token::balance(&mut runtime, HolderRef::from(host))
         .await?
@@ -348,7 +349,8 @@ async fn blocked_full_withdrawal_can_be_cancelled_to_restore_exit_collateral() -
     assert_eq!(
         staking::begin_unstake(&mut runtime, host)
             .await??
-            .withdrawal_height,
+            .pending
+            .map(|r| r.matures_at),
         Some(maturity + 2028)
     );
     runtime.storage.rollback().await?;

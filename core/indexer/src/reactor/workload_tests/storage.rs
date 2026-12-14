@@ -375,7 +375,7 @@ impl Population {
             let stake = staking::get_stake(runtime, &holder.to_string())
                 .await?
                 .context("missing storage bond")?;
-            ensure!(stake.stake == member.bond && stake.withdrawal_height.is_none());
+            ensure!(stake.stake == member.bond && stake.pending.is_none());
             ensure!(
                 api::get_node_reservation(runtime, node).await? == reservation
                     && pending_floor(reservation)? < member.bond

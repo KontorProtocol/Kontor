@@ -1,6 +1,6 @@
 /**
  * globalSetup for the live regtest suite. Runs in Node (always — even
- * when the tests themselves run in a browser): generates the token
+ * when the tests themselves run in a browser): generates the native
  * bindings, stands up a `kontor regtest` devnet, and `provide()`s its
  * connection details to the tests. The returned teardown stops it.
  *
@@ -12,10 +12,10 @@ import { fileURLToPath } from "node:url";
 import type { GlobalSetupContext } from "vitest/node";
 import { startRegtest, type Regtest } from "./src/regtest.js";
 import { startRpcProxy } from "./test/bitcoin-rpc-proxy.js";
-import { generateTokenBindings } from "./vitest.globalSetup.js";
+import { generateNativeBindings } from "./vitest.globalSetup.js";
 
 export default async function setup({ provide }: GlobalSetupContext) {
-  generateTokenBindings();
+  generateNativeBindings();
 
   const devnet: Regtest = await startRegtest({
     kontorBin: process.env.KONTOR_BIN ?? "../core/target/release/kontor",

@@ -8,6 +8,7 @@ import {
 } from "@kontor/sdk";
 import { connectRegtest } from "@kontor/sdk/regtest";
 import { Contract as Token } from "./__generated__/token.js";
+import { Contract as Staking } from "./__generated__/staking.js";
 import "./regtest-context.js";
 
 test("protocol discovery, view and contextual simulation use the running node", async () => {
@@ -51,6 +52,13 @@ test("protocol discovery, view and contextual simulation use the running node", 
     expect(quote.context.simulation_height).toBeNull();
     expect(quote.value).toContain(`height: ${quote.context.bitcoin_height},`);
     expect(quote.value).toContain("admission-floor:");
+    const staking = session.bind(Staking, "staking@0.0");
+    const [validator] = await staking.getActiveSet();
+    expect(validator).toBeDefined();
+    const status = await staking.getWithdrawalStatus(validator!.xOnlyPubkey);
+    expect(status.blocker).toBe("validation");
+    expect(status.bonded.toString()).toBe(validator!.stake.toString());
+    expect(status.pending).toBeNull();
     const token = session.bind(Token, "token@0.0");
     const before = await token.balance(recipient);
     const preview = await token

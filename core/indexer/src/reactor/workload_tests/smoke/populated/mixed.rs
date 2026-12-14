@@ -692,7 +692,7 @@ impl MixedWorkload {
                 let expected_stake = expected_stakes.entry(signer).or_default();
                 *expected_stake = add_decimal(*expected_stake, Decimal::from("0.001"))?;
                 let stake = staking::wave::add_stake_parse_return_expr(value)?;
-                ensure!(stake.stake == *expected_stake && stake.withdrawal_height.is_none());
+                ensure!(stake.stake == *expected_stake && stake.pending.is_none());
             }
             18..=19 => {
                 ensure!(root.contract == self.crypto.to_string() && root.func == "set-hash");
@@ -882,7 +882,7 @@ impl MixedWorkload {
                 staking::get_stake(runtime, &HolderRef::SignerId(signer).to_string()).await?;
             if let Some(expected_stake) = expected_stakes.get(&signer) {
                 let stake = stake.context("missing mixed signer bond")?;
-                ensure!(stake.stake == *expected_stake && stake.withdrawal_height.is_none());
+                ensure!(stake.stake == *expected_stake && stake.pending.is_none());
             } else {
                 ensure!(
                     stake.is_none(),

@@ -89,3 +89,60 @@ KOR, the decoded receipt reports `matures-at = 2128` and `bonded = 20`.
 Cancellation leaves the stake in escrow and preserves holds. Normal transaction
 costs apply. Top up, leave, settle outstanding obligations and request withdrawal
 again. A new request starts a new delay.
+
+## Withdrawing surplus while serving files
+
+Only an inactive validator account can start either kind of withdrawal.
+Storage-only accounts are inactive. Each account can have one request.
+A request at height 100 matures at height 2,128. Payment requires a
+`withdraw-stake()` call at or after maturity. The whole bond stays
+slashable until payment.
+
+- `begin-unstake()` requests all remaining stake. The signer cannot add
+  stake or join a file during the request. A penalty that exhausts the
+  bond clears the request and returns it in the slash result's `cleared`
+  field alongside the host's `node-id`.
+- `begin-partial-unstake(amount)` accepts a positive amount up to the
+  current surplus. The signer can top up, but cannot cancel or replace
+  the request. Top-ups preserve both the amount and maturity. Even if
+  a penalty exhausts the bond, this request stays open until claimed.
+- Both requests prevent registration as a validator. During a partial
+  request, join admission uses `max(0, stake - requested)`. A voluntary
+  departure checks the actual stake and can raise the required floor.
+
+The surplus is the current bond above the portfolio floor, clamped at
+zero. Unresolved challenges retain the file's base once. A possible
+future penalty adds no separate reserve. Liquid storage deposits are
+accounted for separately.
+
+### Status and receipts
+
+Read `get-withdrawal-status(holder)` at the observed Bitcoin height.
+The view reports the bond, required collateral, surplus and the pending
+request from `get-stake`. The pending request contains `kind` (full or
+partial with its amount) and `matures-at`. The status view also reports
+the blocks remaining, any blocker and the current payout estimate.
+Execution recomputes the payout at the height where the call runs.
+
+| State | Meaning |
+| --- | --- |
+| `unbonded` | An existing account has zero stake and no request. An unknown account returns an error. |
+| `bonded` | There is no request. A validation blocker means the host must leave validation first. |
+| `unbonding` | The delay has time remaining. A full request can already show a blocker. |
+| `blocked` | A mature full request still has obligations. Check for active service, pending or expired membership, or a retained challenge hold. |
+| `ready` | The request can close now. An estimate of zero is a valid partial withdrawal outcome. |
+
+The partial payout is the smaller of the fixed request and the current
+surplus. For a request of 100 KOR and a floor of 200 KOR, a bond of
+320 pays 100, 260 pays 60 and 200 pays zero. All three close the request.
+A failed transfer or an early claim leaves the request open.
+
+Read the confirmed operation result for the completed withdrawal. It
+includes the request, requested and paid amounts, bond before settlement,
+required collateral, outcome and an `available-stake` limit when paid is
+less than requested. The outcome describes how much was paid, so a
+partial request can have a full outcome. A reduced payout can also follow
+a lost portfolio discount. Check the slash record before attributing it
+to a penalty. A missing pending request alone cannot establish payment,
+cancellation or exhaustion. On a rollback discard affected receipts and
+refresh the account.

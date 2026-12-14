@@ -1,3 +1,5 @@
+mod withdrawals;
+
 use anyhow::Result;
 use bitcoin::Network;
 use indexer_types::BlockRow;
@@ -365,7 +367,7 @@ async fn storage_only_withdrawal_preserves_escrow_and_rolls_back() -> Result<()>
     assert!(!api::has_reward_recipients(&mut runtime).await?);
     assert_eq!(escrow(&mut runtime).await?, amount);
     let withdrawal = api::begin_unstake(&mut runtime, &signer).await??;
-    let height = withdrawal.withdrawal_height.unwrap();
+    let height = withdrawal.pending.unwrap().matures_at;
     assert_eq!(height, 2029);
     assert!(
         api::add_stake(&mut runtime, &signer, Decimal::from("1"))
@@ -390,8 +392,14 @@ async fn storage_only_withdrawal_preserves_escrow_and_rolls_back() -> Result<()>
         advance(&mut runtime, height).await?;
         let supply = token::total_supply(&mut runtime).await?;
         let withdrawn = api::withdraw_stake(&mut runtime, &signer).await??;
-        assert_eq!(withdrawn.withdrawal_height, None);
-        assert_eq!(withdrawn.stake, Decimal::default());
+        assert_eq!(withdrawn.request.matures_at, height);
+        assert_eq!(withdrawn.paid, amount);
+        assert_eq!(withdrawn.requested, amount);
+        assert_eq!(withdrawn.outcome, api::PayoutOutcome::Full);
+        assert_eq!(withdrawn.required_to_remain, Decimal::default());
+        let account = api::get_stake(&mut runtime, &signer).await?.unwrap();
+        assert_eq!(account.stake, Decimal::default());
+        assert_eq!(account.pending, None);
         assert_eq!(escrow(&mut runtime).await?, Decimal::default());
         // User calls burn execution fees even through the direct runtime API.
         let fee = sub_decimal(supply, token::total_supply(&mut runtime).await?)?;
@@ -406,7 +414,7 @@ async fn storage_only_withdrawal_preserves_escrow_and_rolls_back() -> Result<()>
             runtime.storage.rollback_with_footprint(height - 1).await?;
             runtime.set_context(height - 1, None, None, None).await;
             let restored = api::get_stake(&mut runtime, &signer).await?.unwrap();
-            assert_eq!(restored.withdrawal_height, Some(height));
+            assert_eq!(restored.pending.map(|r| r.matures_at), Some(height));
             assert_eq!(restored.stake, amount);
             assert_eq!(escrow(&mut runtime).await?, amount);
             assert_eq!(
@@ -441,6 +449,15 @@ async fn withdrawal_checks_storage_after_maturity_including_expired_challenges()
     let prover = filestorage::join_agreement(&mut runtime, &alice, &agreement)
         .await??
         .node_id;
+    runtime.storage.savepoint().await?;
+    api::begin_unstake(&mut runtime, &alice).await??;
+    assert_eq!(
+        api::get_withdrawal_status(&mut runtime, &alice)
+            .await??
+            .blocker,
+        Some(api::WithdrawalBlocker::InactiveMembership)
+    );
+    runtime.storage.rollback().await?;
     for signer in [&bob, &carol] {
         filestorage::join_agreement(&mut runtime, signer, &agreement).await??;
     }
@@ -460,8 +477,12 @@ async fn withdrawal_checks_storage_after_maturity_including_expired_challenges()
     .await??;
     let exit = api::begin_unstake(&mut runtime, &alice).await??;
     api::begin_unstake(&mut runtime, &bob).await??;
-    advance(&mut runtime, exit.withdrawal_height.unwrap()).await?;
+    advance(&mut runtime, exit.pending.unwrap().matures_at).await?;
     for signer in [&alice, &bob] {
+        let current = api::get_withdrawal_status(&mut runtime, signer).await??;
+        assert_eq!(current.state, api::WithdrawalState::Blocked);
+        assert_eq!(current.blocker, Some(api::WithdrawalBlocker::ActiveService));
+        assert_eq!(current.estimated_payout, None);
         assert_eq!(
             api::withdraw_stake(&mut runtime, signer)
                 .await?
@@ -470,6 +491,16 @@ async fn withdrawal_checks_storage_after_maturity_including_expired_challenges()
         );
         filestorage::leave_agreement(&mut runtime, signer, &agreement).await??;
     }
+    assert_eq!(
+        api::get_withdrawal_status(&mut runtime, &bob).await??.state,
+        api::WithdrawalState::Ready
+    );
+    assert_eq!(
+        api::get_withdrawal_status(&mut runtime, &alice)
+            .await??
+            .blocker,
+        Some(api::WithdrawalBlocker::StorageHold)
+    );
     api::withdraw_stake(&mut runtime, &bob).await??;
     assert!(api::withdraw_stake(&mut runtime, &alice).await?.is_err());
     assert_eq!(
@@ -572,7 +603,7 @@ async fn storage_bond_survives_entering_and_leaving_validation() -> Result<()> {
     let bond = api::add_stake(&mut runtime, &signer, Decimal::from("1")).await??;
     filestorage::leave_agreement(&mut runtime, &signer, &agreement).await??;
     filestorage::join_agreement(&mut runtime, &signer, &agreement).await??;
-    assert_eq!(bond.withdrawal_height, None);
+    assert_eq!(bond.pending, None);
     assert_eq!(bond.stake, Decimal::from("102"));
     api::register_validator(&mut runtime, &signer, vec![2; 32], Decimal::default()).await??;
     let canceled = api::leave_validation(&mut runtime, &signer).await??;
