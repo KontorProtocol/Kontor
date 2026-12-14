@@ -177,6 +177,23 @@ export type EffectiveContractArtifact = {
 export type ErrorResponse = { error: string };
 
 /**
+ * Local execution provenance, not a certified state root or inclusion promise.
+ */
+export type ExecutionContextInfo = {
+  protocol_id: string | null;
+  execution_definition: string;
+  application_ordinal: string | null;
+  lineage: string | null;
+  bitcoin_height: string | null;
+  bitcoin_hash: string | null;
+  checkpoint_height: string | null;
+  checkpoint_hash: string | null;
+  receipt_epoch: string;
+  rollback_generation: string;
+  simulation_height: string | null;
+};
+
+/**
  * A non-Kontor input (key-path spend) bringing extra value into the
  * reveal — beyond what the tap-leaf participants contribute.
  */
@@ -838,7 +855,8 @@ export type TxOutSchema = { value: number; script_pubkey: string };
 
 export type ViewExpr = { expr: string };
 
-export type ViewResult = { "type": "Ok"; value: string } | {
-  "type": "Err";
-  message: string;
-};
+export type ViewResult = {
+  "type": "Ok";
+  value: string;
+  context: ExecutionContextInfo;
+} | { "type": "Err"; message: string };

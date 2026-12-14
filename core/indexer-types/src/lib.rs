@@ -901,12 +901,34 @@ pub struct ViewExpr {
     pub expr: String,
 }
 
+/// Local execution provenance, not a certified state root or inclusion promise.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "bindings.d.ts")]
+pub struct ExecutionContextInfo {
+    pub protocol_id: Option<String>,
+    pub execution_definition: String,
+    pub application_ordinal: Option<String>,
+    pub lineage: Option<String>,
+    pub bitcoin_height: Option<String>,
+    pub bitcoin_hash: Option<String>,
+    pub checkpoint_height: Option<String>,
+    pub checkpoint_hash: Option<String>,
+    pub receipt_epoch: String,
+    pub rollback_generation: String,
+    pub simulation_height: Option<String>,
+}
+
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "bindings.d.ts")]
 #[serde(tag = "type")]
 pub enum ViewResult {
-    Ok { value: String },
-    Err { message: String },
+    Ok {
+        value: String,
+        context: Box<ExecutionContextInfo>,
+    },
+    Err {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

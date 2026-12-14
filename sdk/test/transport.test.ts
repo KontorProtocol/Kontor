@@ -97,3 +97,57 @@ test("HttpTransport.view: throws TransportError on a non-JSON body", async () =>
 
   await expect(t.view(token, "balance(core)")).rejects.toThrow(/non-JSON/);
 });
+
+test("viewWithContext binds a quote to one read even across a same-height rollback", async () => {
+  const contract = new ContractAddress("filestorage", 0n, 0n);
+  const wave = 'quote-join(7, "f")';
+  const context = {
+    protocol_id: "11".repeat(32),
+    execution_definition: "22".repeat(32),
+    application_ordinal: "9007199254740993",
+    lineage: "33".repeat(32),
+    bitcoin_height: "120",
+    bitcoin_hash: "44".repeat(32),
+    checkpoint_height: "119",
+    checkpoint_hash: "55".repeat(32),
+    receipt_epoch: "3",
+    rollback_generation: "2",
+    simulation_height: null,
+  };
+  const replacement = {
+    ...context,
+    rollback_generation: "3",
+    lineage: "66".repeat(32),
+  };
+  let calls = 0;
+  const value = "ok({height: 120, allowed: true})";
+  const t = transportWith(async () =>
+    jsonResponse({
+      result: {
+        type: "Ok",
+        value,
+        context: [context, replacement][calls++],
+      },
+    }),
+  );
+  expect(await t.viewWithContext(contract, wave)).toEqual({ value, context });
+  expect(await t.viewWithContext(contract, wave)).toEqual({
+    value,
+    context: replacement,
+  });
+  expect(calls).toBe(2);
+  for (const invalid of [
+    undefined,
+    { ...context, checkpoint_hash: null },
+    { ...context, application_ordinal: 2 },
+    { ...context, simulation_height: "121" },
+  ]) {
+    const older = transportWith(async () =>
+      jsonResponse({ result: { type: "Ok", value, context: invalid } }),
+    );
+    await expect(older.viewWithContext(contract, wave)).rejects.toBeInstanceOf(
+      TransportError,
+    );
+    expect(await older.view(contract, wave)).toBe(value);
+  }
+});

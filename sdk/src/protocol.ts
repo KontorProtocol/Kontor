@@ -1,18 +1,14 @@
-import type { OpWithResult } from "./bindings.js";
+import type { ExecutionContextInfo, OpWithResult } from "./bindings.js";
+export type { ExecutionContextInfo };
 
-/** Heights and ordinals are decimal strings, including values beyond 2^53. */
-export interface ExecutionContextInfo {
-  protocol_id: string | null;
-  execution_definition: string;
-  application_ordinal: string | null;
-  lineage: string | null;
-  bitcoin_height: string | null;
-  bitcoin_hash: string | null;
-  checkpoint_height: string | null;
-  checkpoint_hash: string | null;
-  receipt_epoch: string;
-  rollback_generation: string;
-  simulation_height: string | null;
+/** Local snapshot of the read. Heights and ordinals stay decimal strings. */
+export interface ViewSnapshot {
+  value: string;
+  context: {
+    [K in keyof ExecutionContextInfo]: K extends "simulation_height"
+      ? null
+      : string;
+  };
 }
 
 /** Local prediction at a fabricated next block, not a future inclusion guarantee. */

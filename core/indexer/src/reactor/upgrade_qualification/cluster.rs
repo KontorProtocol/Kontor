@@ -210,7 +210,7 @@ impl Node {
 
     async fn view(&self) -> Result<Value> {
         Ok(match self.services.view().await? {
-            ViewResult::Ok { value } => json!({"Ok": value}),
+            ViewResult::Ok { value, .. } => json!({"Ok": value}),
             ViewResult::Err { message } => json!({"Err": message}),
         })
     }

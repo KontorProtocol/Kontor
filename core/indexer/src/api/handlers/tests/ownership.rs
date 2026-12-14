@@ -134,12 +134,14 @@ async fn post_contract_matches_direct_view_and_reuses_pool_object() -> Result<()
         )
         .await
         .map_err(|_| anyhow!("post_contract rejected a published native view"))?;
-        assert_eq!(
-            response.0.0.result,
-            ViewResult::Ok {
-                value: direct.clone()
-            }
-        );
+        let ViewResult::Ok { value, context } = response.0.0.result else {
+            return Err(anyhow!("native view returned a contract error"));
+        };
+        assert_eq!(value, direct);
+        assert_eq!(context.bitcoin_height.as_deref(), Some("0"));
+        assert_eq!(context.bitcoin_hash, Some("0".repeat(64)));
+        assert_eq!(context.execution_definition.len(), 64);
+        assert_eq!(context.simulation_height, None);
         assert_eq!(env.owner_service.active_roots().await, 0);
         assert_eq!(env.runtime_pool.status().available, 1);
     }
