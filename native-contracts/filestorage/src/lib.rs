@@ -598,6 +598,7 @@ impl Guest for Filestorage {
         Ok(Portfolio {
             reserved_base,
             active_files,
+            memberships: model.memberships().by_node_active(node_id, true).len(),
             storage_collateral_required: collateral_floor(reserved_base, active_files)?,
         })
     }

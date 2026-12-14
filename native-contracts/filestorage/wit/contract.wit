@@ -19,6 +19,8 @@ world root {
   record portfolio {
     reserved-base: decimal,
     active-files: u64,
+    // Includes pending and expired memberships until explicitly released.
+    memberships: u64,
     storage-collateral-required: decimal,
   }
 
