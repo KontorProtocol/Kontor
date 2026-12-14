@@ -22,8 +22,8 @@ async fn setup_active_agreement_with_challenge(
     let descriptor = make_descriptor(
         file_id.to_string(),
         vec![1u8; 32],
-        16,
-        100,
+        256,
+        1024,
         format!("{}.txt", file_id),
     );
 

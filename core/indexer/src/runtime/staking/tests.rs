@@ -442,7 +442,13 @@ async fn withdrawal_checks_storage_after_maturity_including_expired_challenges()
     let agreement = filestorage::create_agreement(
         &mut runtime,
         &alice,
-        make_descriptor("withdrawal".into(), vec![1; 32], 16, 100, "file.txt".into()),
+        make_descriptor(
+            "withdrawal".into(),
+            vec![1; 32],
+            256,
+            1024,
+            "file.txt".into(),
+        ),
     )
     .await??
     .agreement_id;
@@ -532,8 +538,8 @@ async fn storage_bond_survives_entering_and_leaving_validation() -> Result<()> {
         make_descriptor(
             "independent".into(),
             vec![1; 32],
-            16,
-            100,
+            256,
+            1024,
             "file.txt".into(),
         ),
     )

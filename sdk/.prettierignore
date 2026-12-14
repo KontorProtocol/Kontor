@@ -8,6 +8,7 @@ node_modules
 src/component
 src/bindings.d.ts
 test/__generated__
+storage/generated
 
 # Lockfile
 package-lock.json

@@ -576,8 +576,8 @@ async fn concurrent_exhaustions_reweight_a_shared_file_and_preserve_earned_rewar
             make_descriptor(
                 format!("extra-{offset}"),
                 vec![1; 32],
-                16,
-                100,
+                256,
+                1024,
                 "file.txt".into(),
             ),
         )

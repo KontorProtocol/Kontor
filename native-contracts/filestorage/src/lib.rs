@@ -42,6 +42,9 @@ const DEFAULT_MIN_NODES: u64 = 3;
 
 const ACTIVATION_WINDOW_BLOCKS: u64 = 288;
 
+// Keep in sync with kontor_crypto::config::PRACTICAL_MAX_FILES.
+const MAX_PROOF_FILES: usize = 1024;
+
 /// Number of blocks a storage node has to respond to a challenge (~2 weeks at 10 min/block)
 const DEFAULT_CHALLENGE_DEADLINE_BLOCKS: u64 = 2016;
 
@@ -1103,6 +1106,14 @@ impl Guest for Filestorage {
     ) -> Result<VerifyProofResult, Error> {
         let model = ctx.model();
 
+        if challenge_ids.len() > MAX_PROOF_FILES {
+            return Err(Error::Validation("proof exceeds 1024 files".into()));
+        }
+        let mut seen = BTreeSet::new();
+        if challenge_ids.iter().any(|id| !seen.insert(id)) {
+            return Err(Error::Validation("duplicate challenge id".into()));
+        }
+
         // 1. Deserialize proof (single deserialization via host resource)
         let proof = file_registry::Proof::from_bytes(&proof_bytes)?;
 
@@ -1320,8 +1331,7 @@ pub fn uniform_index_from_u64(n: usize, next_u64: &mut impl FnMut() -> u64) -> u
 }
 
 // Snapshot at creation: later activations change only the price of new agreements.
-// Charge the committed field-element payload (32 bytes per padded leaf), not the
-// caller's original-size label, which can be zero or understate the committed tree.
+// Different original sizes can commit to the same tree. Charge 32 bytes per padded leaf.
 fn compute_collateral(
     padded_len: u64,
     ledger_index: u64,

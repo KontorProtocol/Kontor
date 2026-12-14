@@ -11,7 +11,7 @@
 
 use indexer::database::types::field_element_to_bytes;
 use indexer::test_utils::{
-    por_cross_block_proof_bytes, por_single_file_proof_bytes, valid_seed_field,
+    por_cross_block_proof_bytes, por_single_file_proof_bytes, prepare_por_file, valid_seed_field,
 };
 use kontor_crypto::api::{self};
 use testlib::*;
@@ -40,25 +40,13 @@ fn metadata_to_descriptor(metadata: &api::FileMetadata) -> RawFileDescriptor {
     }
 }
 
-/// Prepare test file data and return (PreparedFile, FileMetadata)
-fn prepare_test_file(content: &[u8], filename: &str) -> (api::PreparedFile, api::FileMetadata) {
-    // Use filename as deterministic nonce for reproducibility
-    let mut nonce = [0u8; 32];
-    for (i, b) in filename.bytes().enumerate().take(32) {
-        nonce[i] = b;
-    }
-
-    api::prepare_file(content, filename, &nonce).expect("Failed to prepare file")
-}
-
 // ─────────────────────────────────────────────────────────────────
 // Invalid Proof Returns Rejected
 // ─────────────────────────────────────────────────────────────────
 
 async fn e2e_invalid_proof_rejected(runtime: &mut Runtime) -> Result<()> {
     // Prepare file2 + agreement, activated by three distinct signers.
-    let file2_content = b"Second file with different content";
-    let (_prepared_file2, metadata2) = prepare_test_file(file2_content, "file2.txt");
+    let (_, metadata2) = prepare_por_file(&[b'2'; 1024], "file2.txt");
     let descriptor2 = metadata_to_descriptor(&metadata2);
 
     let s1 = bonded_identity(runtime).await?;
@@ -190,10 +178,8 @@ async fn e2e_cross_block_aggregation_with_new_agreement(runtime: &mut Runtime) -
     let s3 = bonded_identity(runtime).await?;
 
     // Step 1: Create files A and B (existing before the "middle" agreement)
-    let (_prepared_a, metadata_a) =
-        prepare_test_file(b"Content of file A for cross-block", "cross_a.txt");
-    let (_prepared_b, metadata_b) =
-        prepare_test_file(b"Content of file B for cross-block", "cross_b.txt");
+    let (_prepared_a, metadata_a) = prepare_por_file(&[b'A'; 7162], "cross_a.txt");
+    let (_prepared_b, metadata_b) = prepare_por_file(&[b'B'; 7162], "cross_b.txt");
 
     let created_a =
         filestorage::create_agreement(runtime, &s1, metadata_to_descriptor(&metadata_a)).await??;
@@ -235,8 +221,7 @@ async fn e2e_cross_block_aggregation_with_new_agreement(runtime: &mut Runtime) -
 
     // Step 3: NEW AGREEMENT CREATED IN THE MIDDLE
     // File C is added after challenges were created but before proof generation
-    let (_prepared_c, metadata_c) =
-        prepare_test_file(b"Content of file C - new agreement", "cross_c.txt");
+    let (_prepared_c, metadata_c) = prepare_por_file(&[b'C'; 7162], "cross_c.txt");
 
     let created_c =
         filestorage::create_agreement(runtime, &s1, metadata_to_descriptor(&metadata_c)).await??;

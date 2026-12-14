@@ -52,8 +52,8 @@ impl Fixture {
                 make_descriptor(
                     format!("base-file-{i:03}"),
                     vec![1; 32],
-                    16,
-                    10,
+                    256,
+                    1024,
                     "file.txt".into(),
                 ),
             )
@@ -104,8 +104,8 @@ impl Fixture {
                     make_descriptor(
                         format!("mint-file-{i:03}"),
                         vec![2; 32],
-                        16,
-                        10,
+                        256,
+                        1024,
                         "file.txt".into(),
                     ),
                 )

@@ -1,6 +1,5 @@
 use anyhow::{Context, Result};
 use indexer_types::{BlockRow, deserialize};
-use kontor_crypto::api::prepare_file;
 use stdlib::KeyPath;
 
 use super::address;
@@ -16,7 +15,7 @@ use crate::runtime::wit::kontor::built_in::context::HolderRef;
 use crate::runtime::{Decimal, Error, RawFileDescriptor, Runtime};
 use crate::test_utils::{
     LUCKY_HASH_50000, lucky_hash, make_descriptor, new_mock_block_hash,
-    por_single_file_proof_bytes, test_runtime, valid_seed_field,
+    por_single_file_proof_bytes, prepare_por_file, test_runtime, valid_seed_field,
 };
 
 const OTHER_FILES: usize = 64;
@@ -176,9 +175,7 @@ async fn proofs_are_inclusive_and_every_due_challenge_expires_at_the_deadline() 
     let (mut runtime, _dir, _name) = test_runtime().await?;
     let pubkeys: Vec<_> = (0..3).map(|_| random_x_only_pubkey()).collect();
     let mut fixture = StorageFixture::new(&mut runtime, 0, &pubkeys).await?;
-    let mut nonce = [0u8; 32];
-    nonce[..9].copy_from_slice(b"file2.txt");
-    let (_, metadata) = prepare_file(b"Second file with different content", "file2.txt", &nonce)?;
+    let (_, metadata) = prepare_por_file(&[b'2'; 1024], "file2.txt");
     let descriptor = RawFileDescriptor {
         file_id: metadata.file_id,
         object_id: metadata.object_id,
@@ -199,8 +196,8 @@ async fn proofs_are_inclusive_and_every_due_challenge_expires_at_the_deadline() 
             make_descriptor(
                 format!("backlog-{i}"),
                 vec![1; 32],
-                16,
-                100,
+                256,
+                1024,
                 "backlog.txt".into(),
             ),
         )
@@ -353,8 +350,8 @@ impl StorageFixture {
                 make_descriptor(
                     format!("penalty-{i}"),
                     vec![1; 32],
-                    16,
-                    100,
+                    256,
+                    1024,
                     "file.txt".into(),
                 ),
             )
@@ -617,8 +614,8 @@ async fn exhaustion_removes_every_membership_and_writes_off_outstanding_obligati
         make_descriptor(
             "zz-pending".into(),
             vec![1; 32],
-            16,
-            100,
+            256,
+            1024,
             "pending.txt".into(),
         ),
     )

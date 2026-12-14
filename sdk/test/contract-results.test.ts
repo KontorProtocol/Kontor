@@ -13,7 +13,8 @@ import {
 import type { OpResultRaw } from "../src/json-codec.js";
 import type { ChainEvent } from "../src/events.js";
 import { Contract as Token } from "./__generated__/token.js";
-import { Contract as Staking } from "./__generated__/staking.js";
+import { Filestorage, Staking, storagePaddedLength } from "@kontor/sdk/storage";
+import vectors from "../../core/indexer/src/runtime/filestorage/admission-vectors.json";
 import { Contract as CallResults } from "./__generated__/call-results.js";
 
 const address = new ContractAddress("token", 0n, 0n);
@@ -255,11 +256,12 @@ test("structured error data preserves bigint values when rendering its message",
   expect(error.message).toContain("9007199254740993");
 });
 
+function decimal(amount: string) {
+  const raw = Decimal.from(amount).toRaw();
+  return `{r0: ${raw.r0}, r1: ${raw.r1}, r2: ${raw.r2}, r3: ${raw.r3}, sign: ${raw.sign}}`;
+}
+
 test("withdrawal status and settlement preserve partial amounts, zero payouts and limits", async () => {
-  function decimal(amount: string) {
-    const raw = Decimal.from(amount).toRaw();
-    return `{r0: ${raw.r0}, r1: ${raw.r1}, r2: ${raw.r2}, r3: ${raw.r3}, sign: ${raw.sign}}`;
-  }
   const request = `{kind: partial(${decimal("100")}), matures-at: 2128}`;
   for (const [bonded, paid, result] of [
     ["320", "100", "full"],
@@ -281,7 +283,7 @@ test("withdrawal status and settlement preserve partial amounts, zero payouts an
         },
       ],
     );
-    const staking = session.bind(Staking, "staking@0.0");
+    const staking = session.bind(Staking.Contract, "staking@0.0");
     const status = await staking.getWithdrawalStatus("7");
     expect(status.pending?.kind.kind).toBe("partial");
     expect(status.pending?.maturesAt).toBe(2128n);
@@ -295,4 +297,89 @@ test("withdrawal status and settlement preserve partial amounts, zero payouts an
     expect(receipt.outcome).toBe(result);
     expect(receipt.limit).toBe(result === "full" ? null : "available-stake");
   }
+});
+
+test("storage padding agrees with the pinned verifier and the V1 byte bounds", () => {
+  for (const { originalSize, paddedLen, valid } of vectors.sizes) {
+    const size = BigInt(originalSize);
+    if (originalSize < 1024 || originalSize > 104857600) {
+      expect(() => storagePaddedLength(size)).toThrow(RangeError);
+    } else {
+      expect(storagePaddedLength(size) === BigInt(paddedLen)).toBe(valid);
+    }
+  }
+  expect(() => storagePaddedLength(1n << 64n)).toThrow(RangeError);
+});
+
+test("storage quotes keep collateral, replica blockers and liquid fees distinct", async () => {
+  const join = `ok({height: 10, ledger-index: 2, expires-at: 298, base: ${decimal("10")}, retained: true, admission-floor: ${decimal("283")}, ongoing-floor: ${decimal("249")}, available-stake: ${decimal("260")}, allowed: false, would-activate: true})`;
+  const responses = {
+    "quote-join": join,
+    "quote-leave": "",
+    "get-host-portfolio": `{reserved-base: ${decimal("11")}, active-files: 1, memberships: 2, storage-collateral-required: ${decimal("311")}}`,
+  };
+  const { session } = setup(responses);
+  const files = session.bind(Filestorage.Contract, "filestorage@0.0");
+  const quote = await files.quoteJoin(7n, "file");
+  expect(quote.allowed).toBe(false);
+  expect(quote.admissionFloor.toString()).toBe("283");
+  expect(quote.ongoingFloor.toString()).toBe("249");
+  expect(await files.getHostPortfolio(7n)).toMatchObject({
+    activeFiles: 1n,
+    memberships: 2n,
+  });
+  for (const blocker of ["pending", "replication", "collateral", null]) {
+    const burn = blocker ? "0" : "0.5625";
+    responses["quote-leave"] =
+      `ok({height: 10, eligible-before: 4, eligible-after: 3, retained: false, ongoing-floor: ${decimal("283")}, stake: ${decimal("260")}, burn: ${decimal(burn)}, blocked: ${blocker ? "some(" + blocker + ")" : "none"}})`;
+    const exit = await files.quoteLeave(7n, "file");
+    expect(exit.blocked).toBe(blocker);
+    expect(exit.burn.toString()).toBe(burn);
+  }
+});
+
+test("full withdrawal blockers, cancellation and exhaustion remain distinguishable", async () => {
+  const request = "{kind: full, matures-at: 2128}";
+  const responses = { "get-withdrawal-status": "" };
+  const zero = decimal("0");
+  const bond = decimal("260");
+  const { session } = setup(responses);
+  const stake = session.bind(Staking.Contract, "staking@0.0");
+  for (const [state, blocker] of [
+    ["unbonded", null],
+    ["bonded", null],
+    ["unbonding", null],
+    ["blocked", "validation"],
+    ["blocked", "active-service"],
+    ["blocked", "inactive-membership"],
+    ["blocked", "storage-hold"],
+  ] as const) {
+    const pending = state === "unbonding" || state === "blocked";
+    const amount = state === "unbonded" ? zero : bond;
+    responses["get-withdrawal-status"] =
+      `ok({height: ${state === "unbonding" ? 2127 : 2128}, state: ${state}, bonded: ${amount}, required-to-remain: ${zero}, surplus: ${amount}, pending: ${pending ? "some(" + request + ")" : "none"}, remaining-blocks: ${state === "unbonding" ? 1 : 0}, estimated-payout: none, blocker: ${blocker ? "some(" + blocker + ")" : "none"}})`;
+    const status = await stake.getWithdrawalStatus("7");
+    expect(status.state).toBe(state);
+    expect(status.blocker).toBe(blocker);
+    expect(status.pending?.kind.kind).toBe(pending ? "full" : undefined);
+  }
+  const write = (func: string, value: string) =>
+    setup({}, [
+      { ...outcome(value), contract: "staking_0_0", func },
+    ]).session.bind(Staking.Contract, "staking@0.0");
+  const cancelled = await write(
+    "cancel-unstake",
+    `ok({matures-at: 2128, bonded: ${bond}})`,
+  )
+    .cancelUnstake()
+    .withGasLimit(100000n);
+  expect(cancelled.maturesAt).toBe(2128n);
+  const slash = await write(
+    "slash",
+    `ok({node-id: 7, cleared: some(${request}), burned: ${bond}, remaining: ${zero}})`,
+  )
+    .slash(7n, Decimal.from("260"))
+    .withGasLimit(100000n);
+  expect(slash.nodeId).toBe(7n);
+  expect(slash.cleared).toEqual({ kind: { kind: "full" }, maturesAt: 2128n });
 });

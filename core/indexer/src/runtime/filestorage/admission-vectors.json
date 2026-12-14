@@ -1,0 +1,202 @@
+{
+  "prepared": {
+    "blockHeight": 20000,
+    "challengeId": "b5492192eb80b78fcf18e534bce61bcad71087450ef9a1b4e937255e536addfa",
+    "dataByte": 50,
+    "fieldModulus": "0x40000000000000000000000000000000224698fc0994a8dd8c46eb2100000001",
+    "fileId": "file_44a316effb8ddf1cc4159a3d36ecc5e3ae05c3e0922e631bc74f45c1b42506ac",
+    "filename": "file2.txt",
+    "firstLeaf": 247,
+    "nonceHex": "66696c65322e7478740000000000000000000000000000000000000000000000",
+    "numChallenges": 8,
+    "objectId": "obj_9d444075c26efabd2bbe2c90b3b5ce795b544fd39bcd4b1840d71d1bee71a541",
+    "originalSize": 1024,
+    "paddedLen": 256,
+    "proverId": 7,
+    "publicInputs": [
+      "e17400ae095dc19acc1aca6cfaa653d69963d001def9ab29de2a9214ea6c0003",
+      "016d7309f607ac29b426a436baba0ad3dfc4e3ec933600dd7c542220eb3e5608",
+      "0000000000000000000000000000000000000000000000000000000000000000",
+      "0800000000000000000000000000000000000000000000000000000000000000",
+      "0cb8aecdc3e29df1a8c59d1eb31f558c70ed8c91288b9fa3d131d61bce33942e",
+      "8512e02b5595aad9714df93c80422ca79e5636913bf48231ecdae290db636d0b",
+      "0000000000000000000000000000000000000000000000000000000000000000"
+    ],
+    "rootHex": "e17400ae095dc19acc1aca6cfaa653d69963d001def9ab29de2a9214ea6c0003",
+    "seedHex": "6300000000000000e5fa955a6229fd3a588454c68fa6398c3cf02d476de47d92ae5f592261e5f2da6df77f3e4b84eb542861e9c1b60edb8a8a2fa32ead2161b3"
+  },
+  "sizes": [
+    {
+      "originalSize": 0,
+      "paddedLen": 256,
+      "valid": false
+    },
+    {
+      "originalSize": 1,
+      "paddedLen": 256,
+      "valid": false
+    },
+    {
+      "originalSize": 1023,
+      "paddedLen": 256,
+      "valid": false
+    },
+    {
+      "originalSize": 1024,
+      "paddedLen": 256,
+      "valid": true
+    },
+    {
+      "originalSize": 1025,
+      "paddedLen": 256,
+      "valid": true
+    },
+    {
+      "originalSize": 7161,
+      "paddedLen": 256,
+      "valid": true
+    },
+    {
+      "originalSize": 7162,
+      "paddedLen": 512,
+      "valid": true
+    },
+    {
+      "originalSize": 14322,
+      "paddedLen": 512,
+      "valid": true
+    },
+    {
+      "originalSize": 14323,
+      "paddedLen": 1024,
+      "valid": true
+    },
+    {
+      "originalSize": 58892064,
+      "paddedLen": 2097152,
+      "valid": true
+    },
+    {
+      "originalSize": 58892065,
+      "paddedLen": 4194304,
+      "valid": true
+    },
+    {
+      "originalSize": 104857599,
+      "paddedLen": 4194304,
+      "valid": true
+    },
+    {
+      "originalSize": 104857600,
+      "paddedLen": 4194304,
+      "valid": true
+    },
+    {
+      "originalSize": 104857601,
+      "paddedLen": 4194304,
+      "valid": false
+    },
+    {
+      "originalSize": 1024,
+      "paddedLen": 0,
+      "valid": false
+    },
+    {
+      "originalSize": 1024,
+      "paddedLen": 128,
+      "valid": false
+    },
+    {
+      "originalSize": 1024,
+      "paddedLen": 255,
+      "valid": false
+    },
+    {
+      "originalSize": 1024,
+      "paddedLen": 512,
+      "valid": false
+    },
+    {
+      "originalSize": 7162,
+      "paddedLen": 256,
+      "valid": false
+    }
+  ],
+  "fields": [
+    {
+      "field": "fileId",
+      "bytes": 0,
+      "valid": false
+    },
+    {
+      "field": "fileId",
+      "bytes": 1024,
+      "valid": true
+    },
+    {
+      "field": "fileId",
+      "bytes": 1025,
+      "valid": false
+    },
+    {
+      "field": "objectId",
+      "bytes": 0,
+      "valid": false
+    },
+    {
+      "field": "objectId",
+      "bytes": 1024,
+      "valid": true
+    },
+    {
+      "field": "objectId",
+      "bytes": 1025,
+      "valid": false
+    },
+    {
+      "field": "filename",
+      "bytes": 0,
+      "valid": false
+    },
+    {
+      "field": "filename",
+      "bytes": 1024,
+      "valid": true
+    },
+    {
+      "field": "filename",
+      "bytes": 1025,
+      "valid": false
+    },
+    {
+      "field": "nonce",
+      "bytes": 0,
+      "valid": true
+    },
+    {
+      "field": "nonce",
+      "bytes": 4096,
+      "valid": true
+    },
+    {
+      "field": "nonce",
+      "bytes": 4097,
+      "valid": false
+    },
+    {
+      "field": "root",
+      "bytes": 31,
+      "valid": false
+    },
+    {
+      "field": "root",
+      "bytes": 32,
+      "valid": false
+    },
+    {
+      "field": "root",
+      "bytes": 33,
+      "valid": false
+    }
+  ]
+}

@@ -54,19 +54,52 @@ impl FileTerms {
     }
 }
 
+// Mirror kontor-crypto-core 0.2 FileMetadata::validate, with V1's stricter
+// minimum. A mismatch would admit an agreement no host could ever prove.
+fn validate_descriptor(file: &RawFileDescriptor) -> Result<(), Error> {
+    if file.file_id.is_empty() {
+        return Err(Error::Message("file_id cannot be empty".into()));
+    }
+    if file.object_id.is_empty() || file.filename.is_empty() {
+        return Err(Error::Validation(
+            "object_id and filename cannot be empty".into(),
+        ));
+    }
+    if file.file_id.len() > 1024 || file.object_id.len() > 1024 || file.filename.len() > 1024 {
+        return Err(Error::Validation(
+            "file_id, object_id and filename must each fit in 1024 bytes".into(),
+        ));
+    }
+    if file.nonce.len() > 4096 {
+        return Err(Error::Validation("nonce exceeds 4096 bytes".into()));
+    }
+    if !(1024..=104_857_600).contains(&file.original_size) {
+        return Err(Error::Validation(
+            "original_size must be 1024 to 104857600 bytes".into(),
+        ));
+    }
+    // Each codeword holds 231 data symbols of 31 bytes and 24 parity symbols.
+    let expected = file
+        .original_size
+        .div_ceil(31)
+        .div_ceil(231)
+        .checked_mul(255)
+        .and_then(u64::checked_next_power_of_two)
+        .ok_or_else(|| Error::Validation("file geometry overflow".into()))?;
+    if file.padded_len != expected {
+        return Err(Error::Validation(
+            "padded_len does not match original_size".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn prepare_create(
     model: &ProtocolStateModel<context::ViewStorage>,
     descriptor: &RawFileDescriptor,
     height: u64,
 ) -> Result<FileTerms, Error> {
-    if descriptor.file_id.is_empty() {
-        return Err(Error::Message("file_id cannot be empty".into()));
-    }
-    if descriptor.padded_len == 0 || !descriptor.padded_len.is_power_of_two() {
-        return Err(Error::Message(
-            "padded_len must be a positive power of 2".into(),
-        ));
-    }
+    validate_descriptor(descriptor)?;
     if model.agreements().get(&descriptor.file_id).is_some() {
         return Err(Error::Message(format!(
             "agreement already exists for file_id: {}",

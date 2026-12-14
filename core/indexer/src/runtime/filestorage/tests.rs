@@ -46,8 +46,8 @@ async fn obligations_survive_departure_and_expiry_and_follow_block_rollback() ->
         make_descriptor(
             "obligations".into(),
             vec![1; 32],
-            16,
-            100,
+            256,
+            1024,
             "file.txt".into(),
         ),
     )
@@ -172,7 +172,13 @@ async fn admission_tracks_bond_withdrawal_and_rollback() -> Result<()> {
     let agreement = api::create_agreement(
         &mut runtime,
         &signer,
-        make_descriptor("admission".into(), vec![1; 32], 16, 100, "file.txt".into()),
+        make_descriptor(
+            "admission".into(),
+            vec![1; 32],
+            256,
+            1024,
+            "file.txt".into(),
+        ),
     )
     .await??
     .agreement_id;
@@ -268,8 +274,8 @@ async fn collateral_capacity_uses_frozen_quotes_and_atomic_reservations() -> Res
         hosts.push((id, signer));
     }
     let mut agreements = Vec::new();
-    // Even zero/one-byte labels must pay for the committed padded field elements.
-    for (name, padded, original) in [("tiny", 1, 0), ("larger", 1024, 1)] {
+    // Both labels must describe the committed tree. A deeper tree costs more.
+    for (name, padded, original) in [("tiny", 256, 1024), ("larger", 1024, 14323)] {
         let id = api::create_agreement(
             &mut runtime,
             &hosts[0].1,
@@ -347,7 +353,7 @@ async fn collateral_capacity_uses_frozen_quotes_and_atomic_reservations() -> Res
     let later = api::create_agreement(
         &mut runtime,
         &hosts[0].1,
-        make_descriptor("later".into(), vec![1; 32], 1, 1, "file.txt".into()),
+        make_descriptor("later".into(), vec![1; 32], 256, 1024, "file.txt".into()),
     )
     .await??
     .agreement_id;
@@ -426,8 +432,8 @@ async fn collateral_capacity_uses_frozen_quotes_and_atomic_reservations() -> Res
             make_descriptor(
                 "rolled_back_quote".into(),
                 vec![1; 32],
-                1,
-                0,
+                256,
+                1024,
                 "file.txt".into(),
             ),
         )
@@ -505,7 +511,7 @@ async fn pending_agreements_expire_at_the_exclusive_deadline() -> Result<()> {
         staking::add_stake(&mut runtime, &signer, Decimal::from("100")).await??;
         hosts.push((id, signer));
     }
-    let descriptor = |id: &str| make_descriptor(id.into(), vec![1; 32], 16, 100, "file".into());
+    let descriptor = |id: &str| make_descriptor(id.into(), vec![1; 32], 256, 1024, "file".into());
     for file in ["timely", "late"] {
         api::create_agreement(&mut runtime, &hosts[0].1, descriptor(file)).await??;
         for (_, signer) in &hosts[..2] {

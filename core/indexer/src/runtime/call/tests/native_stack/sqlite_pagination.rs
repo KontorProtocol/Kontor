@@ -78,7 +78,13 @@ async fn populate_nfts(runtime: &mut Runtime, signer: &Signer) -> Result<Vec<Str
             signer,
             &nft_id,
             vec![],
-            make_descriptor(agreement_id.clone(), vec![1; 32], 16, 10, "file.txt".into()),
+            make_descriptor(
+                agreement_id.clone(),
+                vec![1; 32],
+                256,
+                1024,
+                "file.txt".into(),
+            ),
         )
         .await??;
         ensure!(

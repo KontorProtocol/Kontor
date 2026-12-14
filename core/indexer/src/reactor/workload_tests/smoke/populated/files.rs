@@ -211,7 +211,8 @@ impl FileWorkload {
             } else {
                 format!("{}-{index}", self.step)
             };
-            let data = format!("signed workload file {suffix}").into_bytes();
+            let mut data = format!("signed workload file {suffix}").into_bytes();
+            data.resize(1024, 0);
             let (_, metadata) = prepare_file(&data, &format!("signed-{suffix}.bin"), &nonce)?;
             ensure!(ids.insert(metadata.file_id.clone()));
             let descriptor = RawFileDescriptor {
