@@ -1,10 +1,57 @@
 use super::*;
 
+// Development rate. Calibrate against production demand before launch.
+const CREATE_BPS: u128 = 30;
+
+fn rounded_fee(base: Decimal, numerator: u128, denominator: u128) -> Result<Decimal, Error> {
+    // Perform one half-up rounding in atoms, even when the product is wider
+    // than Integer or the replica ratio has no finite decimal representation.
+    let (units, _) = base.to_raw_units().checked_mul_add_div_rem(
+        Integer::from_u128(numerator),
+        Integer::from_u128(denominator / 2),
+        Integer::from_u128(denominator),
+    )?;
+    Ok(Decimal::from_raw_units(units))
+}
+
+fn creation_fee(base: Decimal) -> Result<Decimal, Error> {
+    rounded_fee(base, CREATE_BPS, 10_000)
+}
+
+fn departure_fee(base: Decimal, minimum: u64, eligible: u64) -> Result<Decimal, Error> {
+    rounded_fee(
+        base,
+        u128::from(minimum).pow(2),
+        u128::from(eligible).pow(2),
+    )
+}
+
+pub(super) fn burn_fee(ctx: &ProcContext, amount: Decimal) -> Result<(), Error> {
+    // The token contract rejects zero, which is valid for sub-atom fees.
+    if amount != Decimal::default() {
+        token::burn(ctx.signer(), amount)?;
+    }
+    Ok(())
+}
+
 pub(super) struct FileTerms {
     pub ledger_index: u64,
     pub expires_at: u64,
     pub storage_weight: Decimal,
     pub base: Decimal,
+}
+
+impl FileTerms {
+    pub fn quote(&self, height: u64) -> Result<CreateQuote, Error> {
+        Ok(CreateQuote {
+            height,
+            ledger_index: self.ledger_index,
+            expires_at: self.expires_at,
+            storage_weight: self.storage_weight,
+            base: self.base,
+            burn: creation_fee(self.base)?,
+        })
+    }
 }
 
 pub(super) fn prepare_create(
@@ -192,39 +239,126 @@ pub(super) fn plan_join(
     })
 }
 
+pub(super) struct ExitPlan {
+    pub quote: LeaveQuote,
+    pub serving: bool,
+}
+
+impl LeaveBlocker {
+    pub(super) fn message(self) -> &'static str {
+        match self {
+            Self::Pending => "pending agreement holds membership until expiry",
+            Self::Replication => "departure would violate minimum replication",
+            Self::Collateral => "insufficient collateral after departure",
+        }
+    }
+}
+
 pub(super) fn plan_exit(
     model: &ProtocolStateModel<context::ViewStorage>,
-    id: &str,
+    id: &String,
     node_id: u64,
-    base: Decimal,
-) -> Result<(), Error> {
-    if replica_count(model, id) <= model.min_nodes() {
-        return Err(Error::Message(
-            "departure would violate minimum replication".into(),
-        ));
+    height: u64,
+) -> Result<ExitPlan, Error> {
+    let file = model
+        .agreements()
+        .get(id)
+        .ok_or_else(|| Error::Message(format!("agreement not found: {id}")))?;
+    if !model
+        .memberships()
+        .get(&(id.clone(), node_id))
+        .is_some_and(|m| m.active())
+    {
+        return Err(Error::Message(format!(
+            "node {node_id} not in agreement {id}"
+        )));
     }
+    let status = file.status().load().at_height(file.expires_at(), height);
+    let serving = status == AgreementStatus::Active;
+    let before = replica_count(model, id);
+    let after = before
+        .checked_sub(1)
+        .ok_or_else(|| Error::Validation("replica count underflow".into()))?;
     let count = model
         .active_file_counts()
         .get(&node_id)
         .unwrap_or_default()
-        .checked_sub(1)
+        .checked_sub(u64::from(serving))
         .ok_or_else(|| Error::Validation("active file count underflow".into()))?;
     let reserved = model.reservations().get(&node_id).unwrap_or_default();
-    let after = if has_hold(model, id, node_id) {
-        reserved
-    } else {
-        reserved.sub(base)?
-    };
+    let retained = has_hold(model, id, node_id);
+    let base = file.required_collateral();
+    let floor = collateral_floor(
+        if retained {
+            reserved
+        } else {
+            reserved.sub(base)?
+        },
+        count,
+    )?;
     let holder: Holder = HolderRef::SignerId(node_id).try_into()?;
     let stake = staking::get_stake(&holder.to_string())
-        .ok_or_else(|| Error::Message("no bonded stake".into()))?
-        .stake;
-    // Withdrawal requests remain slashable. An exit can raise the floor even
-    // when it releases a base, since the remaining files lose a discount.
-    if collateral_floor(after, count)? > stake {
-        return Err(Error::Message(
-            "insufficient collateral after departure".into(),
-        ));
+        .map(|b| b.stake)
+        .unwrap_or_default();
+    let minimum = model.min_nodes();
+    // A lost discount can outweigh the released base. An expired pending
+    // membership never earned a discount, so even a short host may release it.
+    let blocked = match status {
+        AgreementStatus::Pending => Some(LeaveBlocker::Pending),
+        AgreementStatus::Active if after < minimum => Some(LeaveBlocker::Replication),
+        AgreementStatus::Active if floor > stake => Some(LeaveBlocker::Collateral),
+        _ => None,
+    };
+    let burn = if serving && blocked.is_none() {
+        departure_fee(base, minimum, before)?
+    } else {
+        Decimal::default()
+    };
+    Ok(ExitPlan {
+        serving,
+        quote: LeaveQuote {
+            height,
+            eligible_before: before,
+            eligible_after: after,
+            retained,
+            ongoing_floor: floor,
+            stake,
+            burn,
+            blocked,
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Decimal, Integer, creation_fee, departure_fee};
+
+    fn atoms(value: u128) -> Decimal {
+        Decimal::from_raw_units(Integer::from_u128(value))
     }
-    Ok(())
+
+    #[test]
+    fn fee_rounding_uses_a_single_half_up_step() {
+        for (base, fee) in [(166, 0), (167, 1), (1500, 5)] {
+            assert_eq!(creation_fee(atoms(base)).unwrap(), atoms(fee));
+        }
+        assert_eq!(departure_fee(atoms(8), 3, 4).unwrap(), atoms(5));
+        for base in [1, 7, 9, 12345678901234567890] {
+            for count in [5u64, 7, 19, 1025] {
+                let divisor = u128::from(count).pow(2);
+                let product = base * 9;
+                let expected = product / divisor + u128::from(2 * (product % divisor) >= divisor);
+                assert_eq!(
+                    departure_fee(atoms(base), 3, count).unwrap(),
+                    atoms(expected)
+                );
+            }
+        }
+        // For a base of N atoms, (N-1)^2 / N rounds to N-2.
+        let n = u64::MAX;
+        assert_eq!(
+            departure_fee(atoms(n.into()), n - 1, n).unwrap(),
+            atoms((n - 2).into())
+        );
+    }
 }

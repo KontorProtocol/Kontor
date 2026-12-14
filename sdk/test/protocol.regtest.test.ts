@@ -29,9 +29,18 @@ test("protocol discovery, view and contextual simulation use the running node", 
     expect(snapshot.canonical?.protocol.protocol_number).toBe("1");
     const storage = new ContractAddress("filestorage", 0n, 0n);
     const bytes = JSON.stringify(Array(32).fill(1));
+    const descriptor = `{file-id: "quote", object-id: "sample", nonce: ${bytes}, root: ${bytes}, padded-len: 16, original-size: 100, filename: "file.txt"}`;
+    const creation = await session.viewWithContext(
+      storage,
+      `quote-create(${descriptor})`,
+    );
+    expect(creation.value).toContain(
+      `height: ${creation.context.bitcoin_height},`,
+    );
+    expect(creation.value).toContain("burn:");
     const quote = await session.viewWithContext(
       storage,
-      `quote-create-and-join(7, {file-id: "quote", object-id: "sample", nonce: ${bytes}, root: ${bytes}, padded-len: 16, original-size: 100, filename: "file.txt"})`,
+      `quote-create-and-join(7, ${descriptor})`,
     );
     expect(quote.context.protocol_id).toBe(
       snapshot.canonical?.protocol.protocol_id,

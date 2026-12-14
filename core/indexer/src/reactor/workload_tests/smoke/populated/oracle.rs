@@ -35,7 +35,8 @@ struct Host {
 
 #[derive(Default)]
 pub(super) struct PaidEffects {
-    pub(super) transferred: Decimal,
+    pub(super) payer_debits: Decimal,
+    pub(super) burned: Decimal,
     pub(super) staked: Decimal,
     pub(super) payer_staked: Decimal,
 }
@@ -375,18 +376,19 @@ impl Before {
         ensure!(
             balance(runtime, HolderRef::XOnlyPubkey(self.payer.clone())).await?
                 == sub_decimal(
-                    sub_decimal(sub_decimal(self.payer_balance, fee)?, effects.transferred)?,
+                    sub_decimal(sub_decimal(self.payer_balance, fee)?, effects.payer_debits)?,
                     effects.payer_staked
                 )?,
             "paid execution payer balance mismatch"
         );
         next.payer_balance = sub_decimal(
-            sub_decimal(sub_decimal(self.payer_balance, fee)?, effects.transferred)?,
+            sub_decimal(sub_decimal(self.payer_balance, fee)?, effects.payer_debits)?,
             effects.payer_staked,
         )?;
-        next.burner = add_decimal(self.burner, fee)?;
+        let total_burn = add_decimal(fee, effects.burned)?;
+        next.burner = add_decimal(self.burner, total_burn)?;
         ensure!(balance(runtime, HolderRef::Burner).await? == next.burner);
-        next.supply = sub_decimal(self.supply, fee)?;
+        next.supply = sub_decimal(self.supply, total_burn)?;
         next.staking_escrow = add_decimal(self.staking_escrow, effects.staked)?;
         Ok(next)
     }

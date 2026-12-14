@@ -2,6 +2,8 @@ use crate::runtime::Runtime;
 use crate::testlib_exports::*;
 
 #[cfg(test)]
+pub(crate) mod fee_tests;
+#[cfg(test)]
 mod portfolio_tests;
 #[cfg(test)]
 mod reward_costs;

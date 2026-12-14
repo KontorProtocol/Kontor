@@ -447,7 +447,7 @@ impl MixedWorkload {
             "storage": self.rounds * 5,
             "pagination": if self.paginated.is_some() { self.rounds } else { 0 },
             "proxy_calls": self.rounds * 3,
-            "nested_receipts": self.rounds * 5 - files,
+            "nested_receipts": self.rounds * 5,
             "staking": self.rounds * 2 - files,
             "file_registrations": files,
             "hashes": self.rounds * 2,
@@ -535,17 +535,31 @@ impl MixedWorkload {
         self.validate_range(&operations)?;
         let indices = operations.filter(|index| layout.signer(*index) == signer);
         let transfers = indices.clone().filter(|index| index % 20 <= 7).count();
+        let burned = self.file_burns(indices.clone())?;
         let stakes = indices.filter(|index| self.is_stake(*index)).count();
         Ok((
-            mul_decimal(
-                Decimal::from("0.001"),
-                Decimal::try_from(u64::try_from(transfers)?)?,
+            add_decimal(
+                burned,
+                mul_decimal(
+                    Decimal::from("0.001"),
+                    Decimal::try_from(u64::try_from(transfers)?)?,
+                )?,
             )?,
             mul_decimal(
                 Decimal::from("0.001"),
                 Decimal::try_from(u64::try_from(stakes)?)?,
             )?,
         ))
+    }
+
+    fn file_burns(&self, operations: impl Iterator<Item = usize>) -> Result<Decimal> {
+        let Some(files) = &self.files else {
+            return Ok(Decimal::default());
+        };
+        operations
+            .filter_map(|index| self.file_index(index / 20, index % 20))
+            .map(|file| files.burn(file))
+            .try_fold(Decimal::default(), |sum, burn| Ok(add_decimal(sum, burn)?))
     }
 
     fn is_stake(&self, index: usize) -> bool {
@@ -561,11 +575,13 @@ impl MixedWorkload {
         layout: MixedLayout,
         operations: Range<usize>,
     ) -> Result<PaidEffects> {
-        let (transferred, payer_staked) =
+        let (payer_debits, payer_staked) =
             self.signer_effects_range(layout, layout.payer(), operations.clone())?;
+        let burned = self.file_burns(operations.clone())?;
         let stakes = operations.filter(|index| self.is_stake(*index)).count();
         Ok(PaidEffects {
-            transferred,
+            payer_debits,
+            burned,
             payer_staked,
             staked: mul_decimal(
                 Decimal::from("0.001"),
@@ -702,7 +718,7 @@ impl MixedWorkload {
         let nested_count = slice
             .operations
             .clone()
-            .filter(|index| matches!(index % 20, 13..=15) || self.is_stake(*index))
+            .filter(|index| matches!(index % 20, 13..=17))
             .count();
         ensure!(roots.len() == slice.operations.len() && all.len() == roots.len() + nested_count);
         let conn = runtime.get_storage_conn();
@@ -723,8 +739,7 @@ impl MixedWorkload {
             let slot = index % 20;
             let round = index / 20;
             let file_index = self.file_index(round, slot);
-            let nested =
-                matches!(slot, 13..=15) || (matches!(slot, 16..=17) && file_index.is_none());
+            let nested = matches!(slot, 13..=17);
             ensure!(
                 root.height == slice.height
                     && root.tx_index == slice.confirmed.then_some(tx_index)
@@ -776,14 +791,21 @@ impl MixedWorkload {
                             token_address().to_string()
                         }
                 );
-                ensure!(child.func == if slot <= 15 { "increment" } else { "transfer" });
                 let value = child
                     .value
                     .as_deref()
                     .context("missing nested return value")?;
                 if slot <= 15 {
-                    ensure!(value.is_empty());
+                    ensure!(child.func == "increment" && value.is_empty());
+                } else if let Some(file) = file_index {
+                    ensure!(child.func == "burn");
+                    let burn = token::wave::burn_parse_return_expr(value)?;
+                    ensure!(
+                        burn.src == HolderRef::SignerId(signer)
+                            && burn.amt == self.files()?.burn(file)
+                    );
                 } else {
+                    ensure!(child.func == "transfer");
                     let transfer = token::wave::transfer_parse_return_expr(value)?;
                     ensure!(
                         transfer.src == HolderRef::SignerId(signer)

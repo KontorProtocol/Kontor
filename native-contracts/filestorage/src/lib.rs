@@ -17,7 +17,7 @@ use stdlib::*;
 mod collateral;
 mod rewards;
 
-use collateral::{JoinTarget, collateral_floor, plan_exit, plan_join, prepare_create};
+use collateral::{JoinTarget, burn_fee, collateral_floor, plan_exit, plan_join, prepare_create};
 
 import!(
     name = "staking",
@@ -342,14 +342,14 @@ impl Guest for Filestorage {
     ) -> Result<CreateAgreementResult, Error> {
         let model = ctx.model();
         let created_height = ctx.block_height();
-        let file = prepare_create(&model, &descriptor, created_height)?;
+        let file = prepare_create(&model, &descriptor, created_height)?.quote(created_height)?;
         let agreement_id = descriptor.file_id.clone();
         let ledger_index = file.ledger_index;
         let expires_at = file.expires_at;
         let storage_weight = file.storage_weight;
         let required_collateral = file.base;
 
-        // Validation passed — claim the slot by advancing the append-only counter.
+        burn_fee(ctx, file.burn)?;
         model.set_next_ledger_index(ledger_index + 1);
 
         // Create the agreement (starts inactive until nodes join). The file
@@ -411,6 +411,22 @@ impl Guest for Filestorage {
                 model.agreements().get(&agreement_id).map(|a| a.load())
             })
             .collect()
+    }
+
+    fn quote_create(
+        ctx: &ViewContext,
+        descriptor: RawFileDescriptor,
+    ) -> Result<CreateQuote, Error> {
+        let height = ctx.block_height();
+        prepare_create(&ctx.model(), &descriptor, height)?.quote(height)
+    }
+
+    fn quote_leave(
+        ctx: &ViewContext,
+        node_id: u64,
+        agreement_id: String,
+    ) -> Result<LeaveQuote, Error> {
+        Ok(plan_exit(&ctx.model(), &agreement_id, node_id, ctx.block_height())?.quote)
     }
 
     fn quote_join(
@@ -518,53 +534,19 @@ impl Guest for Filestorage {
         // structural now that the key is the signer's identity.
         let node_id = require_signer_id(&ctx.signer())?;
 
-        // Validate agreement exists
-        let agreement = model
-            .agreements()
-            .get(&agreement_id)
-            .ok_or(Error::Message(format!(
-                "agreement not found: {}",
-                agreement_id
-            )))?;
-        let membership_key = (agreement_id.clone(), node_id);
-        let membership = model
-            .memberships()
-            .get(&membership_key)
-            .ok_or(Error::Message(format!(
-                "node {} not in agreement {}",
-                node_id, agreement_id
-            )))?;
-
-        // Validate node is active in agreement
-        if !membership.active() {
-            return Err(Error::Message(format!(
-                "node {} not in agreement {}",
-                node_id, agreement_id
-            )));
+        let plan = plan_exit(&model, &agreement_id, node_id, ctx.block_height())?;
+        if let Some(reason) = plan.quote.blocked {
+            return Err(Error::Message(reason.message().into()));
         }
-
-        let status = agreement
-            .status()
-            .load()
-            .at_height(agreement.expires_at(), ctx.block_height());
-        if status == AgreementStatus::Active {
-            plan_exit(
-                &model,
-                &agreement_id,
-                node_id,
-                agreement.required_collateral(),
-            )?;
+        if plan.serving {
+            burn_fee(ctx, plan.quote.burn)?;
             stop_service(&model, node_id)?;
-        } else if status == AgreementStatus::Pending {
-            return Err(Error::Message(
-                "pending agreement holds membership until expiry".into(),
-            ));
         }
-
-        // Mark node as inactive in place (kept as a row; the framework moves it to
-        // the `(agreement, false)` bucket, out of the live-member scan, and
-        // decrements the `(agreement, true)` count automatically).
-        membership.set_active(false);
+        model
+            .memberships()
+            .get(&(agreement_id.clone(), node_id))
+            .ok_or_else(|| Error::Validation("missing membership during departure".into()))?
+            .set_active(false);
         rewards::membership_changed(&model, &agreement_id, None, Some(node_id))?;
         release_unused_reservation(&model, &agreement_id, node_id)?;
 

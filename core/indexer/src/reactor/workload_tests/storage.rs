@@ -20,6 +20,7 @@ use crate::database::types::{
     bytes_to_field_element, field_element_to_bytes, validate_padded_len, validate_root,
 };
 use crate::reg_tester::derive_taproot_keypair_from_seed;
+use crate::runtime::filestorage::fee_tests::creation_burn;
 use crate::runtime::filestorage::settlement_tests::pending_floor;
 use crate::runtime::filestorage::{address as storage_address, api};
 use crate::runtime::numerics::{add_decimal, div_decimal, log10_decimal, mul_decimal, sub_decimal};
@@ -116,10 +117,15 @@ impl Population {
         let result = call(runtime).await;
         let usage = runtime.finish_usage(previous)?;
         let fee = execution_fee(runtime, usage)?;
+        self.burn(member, fee)?;
+        result
+    }
+
+    fn burn(&mut self, member: usize, fee: Decimal) -> Result<()> {
         self.members[member].liquid = sub_decimal(self.members[member].liquid, fee)?;
         self.supply = sub_decimal(self.supply, fee)?;
         self.burner = add_decimal(self.burner, fee)?;
-        result
+        Ok(())
     }
 
     pub(super) async fn prepare(
@@ -246,11 +252,16 @@ impl Population {
                 Decimal::from("1000"),
             )?;
             ensure!(collateral > Decimal::default());
+            let fee = creation_burn(collateral);
+            if fee > Decimal::default() {
+                population.fund(runtime, 0, fee).await?;
+            }
             let created = population
                 .paid(runtime, 0, async |rt| {
                     Ok(api::create_agreement(rt, &publisher, descriptor.clone()).await??)
                 })
                 .await?;
+            population.burn(0, fee)?;
             ensure!(created.agreement_id == descriptor.file_id);
             reservation = add_decimal(reservation, collateral)?;
             population.agreements.push(Agreement {
