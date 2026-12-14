@@ -1,7 +1,9 @@
 #![no_std]
 contract!(name = "staking");
 
-use context::{HolderRef, Signer};
+mod withdrawal;
+
+use context::HolderRef;
 use stdlib::*;
 
 import!(
@@ -42,14 +44,14 @@ struct StakeAccount {
     pub status: ValidatorStatus,
     pub activation_height: u64,
     pub deactivation_height: u64,
-    pub withdrawal_height: Option<u64>,
+    pub pending: Option<WithdrawalRequest>,
     pub ed25519_pubkey: Vec<u8>,
 }
 
 fn make_stake_info(entry: &StakeAccountModel<context::ViewStorage>) -> StakeInfo {
     StakeInfo {
         stake: entry.stake(),
-        withdrawal_height: entry.withdrawal_height(),
+        pending: entry.pending().map(|r| r.load()),
     }
 }
 
@@ -107,16 +109,6 @@ fn make_validator_info(
     }
 }
 
-fn ensure_no_storage_obligations(signer: &Signer) -> Result<(), Error> {
-    let HolderRef::SignerId(id) = signer.into() else {
-        return Err(Error::Message("expected signer identity".to_string()));
-    };
-    if filestorage::has_storage_obligations(id) {
-        return Err(Error::Message("unresolved storage obligations".to_string()));
-    }
-    Ok(())
-}
-
 impl Guest for Staking {
     fn slash(ctx: &CoreContext, node_id: u64, amount: Decimal) -> Result<SlashResult, Error> {
         if amount < Decimal::default() {
@@ -148,13 +140,27 @@ impl Guest for Staking {
             entry.set_status(ValidatorStatus::Inactive);
             entry.set_deactivation_height(proc.block_height());
         }
-        if remaining == Decimal::default() {
-            entry.set_withdrawal_height(None);
+        // A partial request survives exhaustion so it can close with a receipt.
+        let cleared = if remaining == Decimal::default() {
+            entry
+                .pending()
+                .map(|r| r.load())
+                .filter(|r| matches!(r.kind, WithdrawalKind::Full))
+        } else {
+            None
+        };
+        if cleared.is_some() {
+            entry.set_pending(None);
         }
         if burned > Decimal::default() {
             token::burn(proc.contract_signer(), burned)?;
         }
-        Ok(SlashResult { burned, remaining })
+        Ok(SlashResult {
+            node_id,
+            cleared,
+            burned,
+            remaining,
+        })
     }
 
     fn has_reward_recipients(ctx: &ViewContext) -> bool {
@@ -264,7 +270,7 @@ impl Guest for Staking {
         let existing = model.accounts().get(&holder);
         if existing
             .as_ref()
-            .is_some_and(|entry| entry.withdrawal_height().is_some())
+            .is_some_and(|entry| entry.pending().is_some())
         {
             return Err(Error::Message("withdrawal already requested".to_string()));
         }
@@ -311,7 +317,7 @@ impl Guest for Staking {
                 status: ValidatorStatus::PendingJoin,
                 activation_height,
                 deactivation_height: 0,
-                withdrawal_height: None,
+                pending: None,
                 ed25519_pubkey: ed25519_pubkey.clone(),
             },
         );
@@ -345,9 +351,10 @@ impl Guest for Staking {
             .as_ref()
             .map(|entry| entry.status().load())
             .unwrap_or(ValidatorStatus::Inactive);
-        if entry
+        let pending = entry.as_ref().and_then(|e| e.pending()).map(|r| r.load());
+        if pending
             .as_ref()
-            .is_some_and(|entry| entry.withdrawal_height().is_some())
+            .is_some_and(|r| matches!(r.kind, WithdrawalKind::Full))
         {
             return Err(Error::Message("withdrawal already requested".to_string()));
         }
@@ -375,7 +382,7 @@ impl Guest for Staking {
                     status: ValidatorStatus::Inactive,
                     activation_height: 0,
                     deactivation_height: 0,
-                    withdrawal_height: None,
+                    pending: None,
                     ed25519_pubkey: Vec::new(),
                 },
             );
@@ -391,10 +398,7 @@ impl Guest for Staking {
             ctx.contract_signer().as_holder().as_ref(),
             amount,
         )?;
-        Ok(StakeInfo {
-            stake,
-            withdrawal_height: None,
-        })
+        Ok(StakeInfo { stake, pending })
     }
 
     fn leave_validation(ctx: &ProcContext) -> Result<ValidatorInfo, Error> {
@@ -424,29 +428,11 @@ impl Guest for Staking {
     }
 
     fn begin_unstake(ctx: &ProcContext) -> Result<StakeInfo, Error> {
-        let holder: Holder = (&ctx.signer()).into();
-        let entry = ctx
-            .model()
-            .accounts()
-            .get(&holder)
-            .ok_or(Error::Message("no bonded stake".to_string()))?;
-        if entry.status().load() != ValidatorStatus::Inactive {
-            return Err(Error::Message(
-                "leave validation before unstaking".to_string(),
-            ));
-        }
-        if entry.withdrawal_height().is_some() {
-            return Err(Error::Message("withdrawal already requested".to_string()));
-        }
-        if entry.stake() <= 0u64.try_into().unwrap() {
-            return Err(Error::Message("no bonded stake".to_string()));
-        }
-        let height = ctx
-            .block_height()
-            .checked_add(WITHDRAWAL_DELAY)
-            .ok_or(Error::Message("withdrawal height overflow".to_string()))?;
-        entry.set_withdrawal_height(Some(height));
-        Ok(make_stake_info(&entry))
+        withdrawal::begin(ctx, WithdrawalKind::Full)
+    }
+
+    fn begin_partial_unstake(ctx: &ProcContext, amount: Decimal) -> Result<StakeInfo, Error> {
+        withdrawal::begin(ctx, WithdrawalKind::Partial(amount))
     }
 
     fn cancel_unstake(ctx: &ProcContext) -> Result<UnstakeCancellation, Error> {
@@ -456,39 +442,34 @@ impl Guest for Staking {
             .accounts()
             .get(&holder)
             .ok_or_else(|| Error::Message("no bonded stake".into()))?;
-        let matures_at = entry
-            .withdrawal_height()
+        let request = entry
+            .pending()
+            .map(|r| r.load())
             .ok_or_else(|| Error::Message("withdrawal not requested".into()))?;
+        if !matches!(request.kind, WithdrawalKind::Full) {
+            return Err(Error::Message("cannot cancel a partial withdrawal".into()));
+        }
         // Even a mature withdrawal can be blocked by a hold. Let the signer
         // resume bonding without transferring funds or touching the hold.
-        entry.set_withdrawal_height(None);
+        entry.set_pending(None);
         Ok(UnstakeCancellation {
-            matures_at,
+            matures_at: request.matures_at,
             bonded: entry.stake(),
         })
     }
 
-    fn withdraw_stake(ctx: &ProcContext) -> Result<StakeInfo, Error> {
-        let holder: Holder = (&ctx.signer()).into();
+    fn withdraw_stake(ctx: &ProcContext) -> Result<WithdrawalReceipt, Error> {
+        withdrawal::settle(ctx)
+    }
+
+    fn get_withdrawal_status(ctx: &ViewContext, holder: String) -> Result<WithdrawalStatus, Error> {
+        let holder: Holder = holder.parse().map_err(Error::Message)?;
         let entry = ctx
             .model()
             .accounts()
             .get(&holder)
-            .ok_or(Error::Message("no bonded stake".to_string()))?;
-        let height = entry
-            .withdrawal_height()
-            .ok_or(Error::Message("withdrawal not requested".to_string()))?;
-        if ctx.block_height() < height {
-            return Err(Error::Message(
-                "withdrawal delay has not elapsed".to_string(),
-            ));
-        }
-        ensure_no_storage_obligations(&ctx.signer())?;
-        let stake = entry.stake();
-        entry.set_stake(0u64.try_into().unwrap());
-        entry.set_withdrawal_height(None);
-        token::transfer(ctx.contract_signer(), holder.as_ref(), stake)?;
-        Ok(make_stake_info(&entry))
+            .ok_or_else(|| Error::Message("no bonded stake".into()))?;
+        withdrawal::status(&holder, &entry, ctx.block_height())
     }
 
     fn get_stake(ctx: &ViewContext, holder: String) -> Option<StakeInfo> {
@@ -556,7 +537,7 @@ impl Guest for Staking {
                     status: ValidatorStatus::Active,
                     activation_height: 0,
                     deactivation_height: 0,
-                    withdrawal_height: None,
+                    pending: None,
                     ed25519_pubkey: v.ed25519_pubkey.clone(),
                 },
             );

@@ -202,7 +202,7 @@ async fn admission_tracks_bond_withdrawal_and_rollback() -> Result<()> {
             api::join_agreement(&mut runtime, &signer, &agreement).await?,
             Err(Error::Message("withdrawal already requested".into()))
         );
-        let height = withdrawal.withdrawal_height.unwrap();
+        let height = withdrawal.pending.unwrap().matures_at;
         insert_block(
             &runtime.get_storage_conn(),
             BlockRow::builder()
@@ -235,7 +235,7 @@ async fn admission_tracks_bond_withdrawal_and_rollback() -> Result<()> {
         runtime.set_context(1, None, None, None).await;
         let restored = staking::get_stake(&mut runtime, &signer).await?.unwrap();
         assert_eq!(restored.stake, Decimal::from("100"));
-        assert_eq!(restored.withdrawal_height, None);
+        assert_eq!(restored.pending, None);
     }
     api::join_agreement(&mut runtime, &signer, &agreement).await??;
     assert!(

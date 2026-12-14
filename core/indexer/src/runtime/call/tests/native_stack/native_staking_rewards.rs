@@ -148,7 +148,7 @@ async fn validator_metadata(
             && info.status == ValidatorStatus::Active
             && info.activation_height == 0
             && info.deactivation_height == 0
-            && stake.withdrawal_height.is_none(),
+            && stake.pending.is_none(),
         "staking reward validator status or metadata changed: info={info:?} stake={stake:?} expected={expected:?}"
     );
     Ok(json!({
@@ -159,7 +159,7 @@ async fn validator_metadata(
         "status": "Active",
         "activation_height": info.activation_height,
         "deactivation_height": info.deactivation_height,
-        "withdrawal_height": stake.withdrawal_height,
+        "pending": stake.pending.map(|r| r.matures_at),
     }))
 }
 

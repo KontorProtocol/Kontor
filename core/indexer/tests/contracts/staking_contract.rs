@@ -106,7 +106,7 @@ async fn test_add_stake() -> Result<()> {
 
     let result = staking::add_stake(runtime, &validator, 2u64.try_into().unwrap()).await??;
     assert_eq!(result.stake, 5u64.try_into().unwrap());
-    assert_eq!(result.withdrawal_height, None);
+    assert_eq!(result.pending, None);
 
     let info = staking::get_validator(runtime, &validator).await?.unwrap();
     assert_eq!(info.stake, 5u64.try_into().unwrap());
@@ -158,7 +158,7 @@ async fn test_cancel_validator_join_keeps_bond() -> Result<()> {
     assert_eq!(canceled.stake, 5u64.try_into().unwrap());
     let bond = staking::get_stake(runtime, &signer).await?.unwrap();
     assert_eq!(bond.stake, canceled.stake);
-    assert_eq!(bond.withdrawal_height, None);
+    assert_eq!(bond.pending, None);
     Ok(())
 }
 
@@ -170,7 +170,7 @@ async fn test_storage_only_bond_needs_no_consensus_key() -> Result<()> {
     assert!(staking::get_validator(runtime, &signer).await?.is_none());
     assert!(staking::get_active_set(runtime).await?.is_empty());
     let withdrawal = staking::begin_unstake(runtime, &signer).await??;
-    assert!(withdrawal.withdrawal_height.is_some());
+    assert!(withdrawal.pending.is_some());
     assert!(staking::withdraw_stake(runtime, &signer).await?.is_err());
     Ok(())
 }

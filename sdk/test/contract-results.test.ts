@@ -13,6 +13,7 @@ import {
 import type { OpResultRaw } from "../src/json-codec.js";
 import type { ChainEvent } from "../src/events.js";
 import { Contract as Token } from "./__generated__/token.js";
+import { Contract as Staking } from "./__generated__/staking.js";
 import { Contract as CallResults } from "./__generated__/call-results.js";
 
 const address = new ContractAddress("token", 0n, 0n);
@@ -252,4 +253,46 @@ test("structured error data preserves bigint values when rendering its message",
   const error = new ContractError("failed", { data });
   expect(error.data).toBe(data);
   expect(error.message).toContain("9007199254740993");
+});
+
+test("withdrawal status and settlement preserve partial amounts, zero payouts and limits", async () => {
+  function decimal(amount: string) {
+    const raw = Decimal.from(amount).toRaw();
+    return `{r0: ${raw.r0}, r1: ${raw.r1}, r2: ${raw.r2}, r3: ${raw.r3}, sign: ${raw.sign}}`;
+  }
+  const request = `{kind: partial(${decimal("100")}), matures-at: 2128}`;
+  for (const [bonded, paid, result] of [
+    ["320", "100", "full"],
+    ["260", "60", "partial"],
+    ["200", "0", "zero"],
+  ] as const) {
+    const limit = result === "full" ? "none" : "some(available-stake)";
+    const { session } = setup(
+      {
+        "get-withdrawal-status": `ok({height: 2128, state: ready, bonded: ${decimal(bonded)}, required-to-remain: ${decimal("200")}, surplus: ${decimal(String(Number(bonded) - 200))}, pending: some(${request}), remaining-blocks: 0, estimated-payout: some(${decimal(paid)}), blocker: none})`,
+      },
+      [
+        {
+          ...outcome(
+            `ok({request: ${request}, requested: ${decimal("100")}, paid: ${decimal(paid)}, bonded-before: ${decimal(bonded)}, required-to-remain: ${decimal("200")}, outcome: ${result}, limit: ${limit}})`,
+          ),
+          contract: "staking_0_0",
+          func: "withdraw-stake",
+        },
+      ],
+    );
+    const staking = session.bind(Staking, "staking@0.0");
+    const status = await staking.getWithdrawalStatus("7");
+    expect(status.pending?.kind.kind).toBe("partial");
+    expect(status.pending?.maturesAt).toBe(2128n);
+    expect(status.estimatedPayout?.toString()).toBe(paid);
+    const receipt = await staking.withdrawStake().withGasLimit(100000n);
+    expect(receipt.request).toEqual(status.pending);
+    expect(receipt.requested.toString()).toBe("100");
+    expect(receipt.bondedBefore.toString()).toBe(bonded);
+    expect(receipt.requiredToRemain.toString()).toBe("200");
+    expect(receipt.paid.toString()).toBe(paid);
+    expect(receipt.outcome).toBe(result);
+    expect(receipt.limit).toBe(result === "full" ? null : "available-stake");
+  }
 });

@@ -33,18 +33,61 @@ world root {
     total-stake: decimal,
   }
 
-  record stake-info {
-    stake: decimal,
-    // None while bonded; a requested withdrawal still requires cleared obligations.
-    withdrawal-height: option<u64>,
+  // Full tracks the remaining bond. Partial keeps the requested amount
+  // fixed even when a slash or a top-up changes the bond.
+  variant withdrawal-kind {
+    full,
+    partial(decimal),
   }
 
+  record withdrawal-request {
+    kind: withdrawal-kind,
+    matures-at: u64,
+  }
+
+  record stake-info {
+    stake: decimal,
+    pending: option<withdrawal-request>,
+  }
+
+  enum payout-outcome { full, partial, zero }
+  enum payout-limit { available-stake }
+
+  record withdrawal-receipt {
+    request: withdrawal-request,
+    requested: decimal,
+    paid: decimal,
+    bonded-before: decimal,
+    required-to-remain: decimal,
+    outcome: payout-outcome,
+    limit: option<payout-limit>,
+  }
+
+  enum withdrawal-state { unbonded, bonded, unbonding, blocked, ready }
+  enum withdrawal-blocker { validation, active-service, inactive-membership, storage-hold }
+
+  record withdrawal-status {
+    height: u64,
+    state: withdrawal-state,
+    bonded: decimal,
+    required-to-remain: decimal,
+    surplus: decimal,
+    pending: option<withdrawal-request>,
+    remaining-blocks: u64,
+    estimated-payout: option<decimal>,
+    blocker: option<withdrawal-blocker>,
+  }
+
+  // Only a full request can be cancelled by its signer.
   record unstake-cancellation {
     matures-at: u64,
     bonded: decimal,
   }
 
   record slash-result {
+    node-id: u64,
+    // A bond exhausted by a penalty is distinct from a signer cancellation.
+    cleared: option<withdrawal-request>,
     burned: decimal,
     remaining: decimal,
   }
@@ -63,8 +106,11 @@ world root {
   // Collateral can be bonded without registering a validator or supplying a consensus key.
   export add-stake: func(ctx: borrow<proc-context>, amount: decimal) -> result<stake-info, error>;
   export begin-unstake: func(ctx: borrow<proc-context>) -> result<stake-info, error>;
+  export begin-partial-unstake: func(ctx: borrow<proc-context>, amount: decimal) -> result<stake-info, error>;
   export cancel-unstake: func(ctx: borrow<proc-context>) -> result<unstake-cancellation, error>;
-  export withdraw-stake: func(ctx: borrow<proc-context>) -> result<stake-info, error>;
+  export withdraw-stake: func(ctx: borrow<proc-context>) -> result<withdrawal-receipt, error>;
+  // Unlike get-stake this reads filestorage. Do not call it from filestorage.
+  export get-withdrawal-status: func(ctx: borrow<view-context>, holder: string) -> result<withdrawal-status, error>;
   export get-stake: func(ctx: borrow<view-context>, holder: string) -> option<stake-info>;
 
   // Admission only: changing this floor does not eject existing validators.

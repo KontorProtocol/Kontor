@@ -169,6 +169,17 @@ async fn slash_below_one_voting_unit_deactivates_without_burning_the_fraction() 
         if status == ValidatorStatus::PendingExit {
             api::leave_validation(&mut runtime, &signer).await??;
         }
+        assert!(
+            api::begin_partial_unstake(&mut runtime, &signer, Decimal::from("1"))
+                .await?
+                .is_err()
+        );
+        assert_eq!(
+            api::get_withdrawal_status(&mut runtime, &signer)
+                .await??
+                .blocker,
+            Some(api::WithdrawalBlocker::Validation)
+        );
         for remaining in [
             Decimal::from("1"),
             Decimal::from("0.999999999999999999"),
@@ -204,6 +215,9 @@ async fn slash_below_one_voting_unit_deactivates_without_burning_the_fraction() 
                 }
             );
             if inactive {
+                runtime.storage.savepoint().await?;
+                api::begin_partial_unstake(&mut runtime, &signer, remaining).await??;
+                runtime.storage.rollback().await?;
                 api::add_stake(&mut runtime, &signer, penalty).await??;
                 api::register_validator(&mut runtime, &signer, key.clone(), Decimal::default())
                     .await??;

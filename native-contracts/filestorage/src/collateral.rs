@@ -197,12 +197,15 @@ pub(super) fn plan_join(
     };
     let holder: Holder = HolderRef::SignerId(node_id).try_into()?;
     let bond = staking::get_stake(&holder.to_string());
-    let withdrawing = bond.as_ref().is_some_and(|b| b.withdrawal_height.is_some());
-    let stake = bond.map(|b| b.stake).unwrap_or_default();
-    let available_stake = if withdrawing {
-        Decimal::default()
-    } else {
-        stake
+    let stake = bond.as_ref().map(|b| b.stake).unwrap_or_default();
+    let pending = bond.and_then(|b| b.pending).map(|r| r.kind);
+    let withdrawing = matches!(pending, Some(staking::WithdrawalKind::Full));
+    // Reserve the partial request for new admissions only. The whole
+    // bond remains available for penalties and voluntary exit checks.
+    let available_stake = match pending {
+        Some(staking::WithdrawalKind::Full) => Decimal::default(),
+        Some(staking::WithdrawalKind::Partial(amount)) => stake.sub(stake.min(amount))?,
+        None => stake,
     };
     let rejection = if stake <= Decimal::default() {
         Some("no bonded stake")
