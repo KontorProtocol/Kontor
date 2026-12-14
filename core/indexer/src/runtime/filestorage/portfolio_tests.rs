@@ -431,3 +431,44 @@ async fn leaving_the_smaller_file_can_raise_the_floor_and_a_hold_can_block_eithe
     api::join_agreement(&mut runtime, host, large).await??;
     check_portfolios(&mut runtime, &fixture).await
 }
+
+#[tokio::test]
+async fn a_pending_hold_can_expire_before_another_file_activates() -> Result<()> {
+    let (mut runtime, _dir, _name) = test_runtime().await?;
+    let keys: Vec<_> = (0..3).map(|_| random_x_only_pubkey()).collect();
+    let mut fixture = StorageFixture::new(&mut runtime, 1, &keys).await?;
+    let (node, host) = &fixture.hosts[0];
+    for (_, signer) in &fixture.hosts {
+        staking::add_stake(&mut runtime, signer, Decimal::from("1000")).await??;
+    }
+    api::join_agreement(&mut runtime, host, &fixture.agreements[0]).await??;
+    at_height(&mut runtime, 1).await?;
+    let later = api::create_agreement(
+        &mut runtime,
+        host,
+        make_descriptor("later".into(), vec![1; 32], 16, 100, "later.txt".into()),
+    )
+    .await??
+    .agreement_id;
+    fixture.agreements.push(later.clone());
+    for (_, signer) in &fixture.hosts[1..] {
+        api::join_agreement(&mut runtime, signer, &later).await??;
+    }
+    at_height(&mut runtime, 288).await?;
+    let quoted = api::quote_join(&mut runtime, *node, &later).await??;
+    assert!(quoted.allowed && quoted.would_activate);
+    assert_eq!(
+        quoted.admission_floor,
+        pending_floor(add_decimal(fixture.requirements[0], quoted.base)?)?
+    );
+    check_portfolios(&mut runtime, &fixture).await?;
+    api::leave_agreement(&mut runtime, host, &fixture.agreements[0]).await??;
+    let released = api::quote_join(&mut runtime, *node, &later).await??;
+    assert_eq!(released.admission_floor, pending_floor(quoted.base)?);
+    assert!(
+        api::join_agreement(&mut runtime, host, &later)
+            .await??
+            .activated
+    );
+    check_portfolios(&mut runtime, &fixture).await
+}
