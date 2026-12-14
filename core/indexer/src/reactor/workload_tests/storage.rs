@@ -20,6 +20,7 @@ use crate::database::types::{
     bytes_to_field_element, field_element_to_bytes, validate_padded_len, validate_root,
 };
 use crate::reg_tester::derive_taproot_keypair_from_seed;
+use crate::runtime::filestorage::settlement_tests::pending_floor;
 use crate::runtime::filestorage::{address as storage_address, api};
 use crate::runtime::numerics::{add_decimal, div_decimal, log10_decimal, mul_decimal, sub_decimal};
 use crate::runtime::staking::{address, api as staking};
@@ -258,7 +259,7 @@ impl Population {
                 collateral,
             });
         }
-        let bond = add_decimal(reservation, Decimal::from("1"))?;
+        let bond = add_decimal(pending_floor(reservation)?, Decimal::from("1"))?;
         for index in 0..members {
             population.fund(runtime, index, bond).await?;
             let signer = population.members[index].signer.clone();
@@ -366,7 +367,7 @@ impl Population {
             ensure!(stake.stake == member.bond && stake.withdrawal_height.is_none());
             ensure!(
                 api::get_node_reservation(runtime, node).await? == reservation
-                    && reservation < member.bond
+                    && pending_floor(reservation)? < member.bond
             );
             ensure!(api::has_storage_obligations(runtime, node).await?);
         }

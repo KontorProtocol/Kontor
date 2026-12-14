@@ -14,7 +14,7 @@ use crate::database::queries::{
 use crate::reg_tester::random_x_only_pubkey;
 use crate::runtime::filestorage::address as filestorage_address;
 use crate::runtime::filestorage::api::{self as filestorage, ChallengeStatus};
-use crate::runtime::filestorage::settlement_tests::{StorageFixture, at_height};
+use crate::runtime::filestorage::settlement_tests::{StorageFixture, at_height, pending_floor};
 use crate::runtime::numerics::{add_decimal, mul_decimal, sub_decimal};
 use crate::runtime::staking::{address, api as staking};
 use crate::runtime::token::api as token;
@@ -75,7 +75,8 @@ async fn block_penalties_converge_and_survive_rollback_and_runtime_reopen() -> R
         let (mut runtime, dir, _name) = test_runtime_with_genesis(from_ref(&validator)).await?;
         let fixture = StorageFixture::new(&mut runtime, 2, &pubkeys).await?;
         let bond = add_decimal(fixture.requirements[0], fixture.requirements[1])?;
-        fixture.join(&mut runtime, bond).await?;
+        fixture.join(&mut runtime, pending_floor(bond)?).await?;
+        fixture.reduce_bond(&mut runtime, bond).await?;
         let expired = fixture.challenge(&mut runtime, 0, 0).await?;
         let future = fixture.challenge(&mut runtime, 1, 2000).await?;
         let id = fixture.hosts[0].0;
@@ -240,7 +241,7 @@ async fn exhausting_last_validator_commits_the_penalty_before_halting() -> Resul
     };
     let (mut runtime, dir, _name) = test_runtime_with_genesis(&[validator]).await?;
     let fixture = StorageFixture::new(&mut runtime, 1, &pubkeys).await?;
-    let required = fixture.requirements[0];
+    let required = pending_floor(fixture.requirements[0])?;
     fixture.join(&mut runtime, required).await?;
     let challenge = fixture.challenge(&mut runtime, 0, 0).await?;
     let supply = token::total_supply(&mut runtime).await?;

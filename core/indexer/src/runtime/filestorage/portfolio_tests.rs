@@ -1,21 +1,33 @@
 use anyhow::Result;
 
 use super::api;
-use super::settlement_tests::{StorageFixture, at_height};
+use super::settlement_tests::{StorageFixture, at_height, pending_floor};
 use crate::reg_tester::random_x_only_pubkey;
 use crate::runtime::numerics::{add_decimal, mul_decimal, sub_decimal};
 use crate::runtime::staking::api as staking;
+use crate::runtime::token::api as token;
 use crate::runtime::wit::Signer;
-use crate::runtime::{Decimal, Runtime};
+use crate::runtime::wit::kontor::built_in::context::HolderRef;
+use crate::runtime::{Decimal, Error, Runtime};
 use crate::test_utils::{make_descriptor, test_runtime};
 
 async fn check_portfolios(runtime: &mut Runtime, fixture: &StorageFixture) -> Result<()> {
-    let active = api::get_all_active_agreements(runtime).await?;
+    let challenges = api::get_active_challenges(runtime).await?;
     for (node, _) in &fixture.hosts {
         let mut files = 0;
-        for file in &active {
-            if api::is_node_in_agreement(runtime, &file.agreement_id, *node).await? {
+        let mut base = Decimal::default();
+        for id in &fixture.agreements {
+            let file = api::get_agreement(runtime, id).await?.unwrap();
+            let member = api::is_node_in_agreement(runtime, id, *node).await?;
+            if member && file.status == api::AgreementStatus::Active {
                 files += 1;
+            }
+            if member
+                || challenges
+                    .iter()
+                    .any(|c| c.prover_id == *node && c.agreement_id == *id)
+            {
+                base = add_decimal(base, file.required_collateral)?;
             }
         }
         // Independently pinned with the SDK decimal backend for zero through three files.
@@ -25,7 +37,7 @@ async fn check_portfolios(runtime: &mut Runtime, fixture: &StorageFixture) -> Re
             3 => "19.640048036788354317",
             _ => panic!("missing test vector"),
         };
-        let base = api::get_node_reservation(runtime, *node).await?;
+        assert_eq!(api::get_node_reservation(runtime, *node).await?, base);
         let p = api::get_host_portfolio(runtime, *node).await??;
         assert_eq!(p.active_files, files);
         assert_eq!(p.reserved_base, base);
@@ -53,9 +65,23 @@ async fn portfolio_discount_starts_at_activation_and_ends_at_departure() -> Resu
     api::join_agreement(&mut runtime, signer, pending).await??;
     check_portfolios(&mut runtime, &fixture).await?;
     for file in [a, b] {
-        for (i, (_, host)) in fixture.hosts.iter().enumerate() {
+        for (i, (id, host)) in fixture.hosts.iter().enumerate() {
+            let quote = api::quote_join(&mut runtime, *id, file).await??;
+            assert!(quote.allowed && !quote.retained);
+            assert_eq!(quote.would_activate, i == 2);
+            let before = api::get_node_reservation(&mut runtime, *id).await?;
+            assert_eq!(
+                quote.admission_floor,
+                pending_floor(add_decimal(before, quote.base)?)?
+            );
             let joined = api::join_agreement(&mut runtime, host, file).await??;
-            assert_eq!(joined.activated, i == 2);
+            assert_eq!(joined.activated, quote.would_activate);
+            assert_eq!(
+                quote.ongoing_floor,
+                api::get_host_portfolio(&mut runtime, *id)
+                    .await??
+                    .storage_collateral_required
+            );
             check_portfolios(&mut runtime, &fixture).await?;
         }
     }
@@ -67,6 +93,9 @@ async fn portfolio_discount_starts_at_activation_and_ends_at_departure() -> Resu
     assert_eq!(held.reserved_base, total);
     assert_eq!(held.active_files, 1);
     check_portfolios(&mut runtime, &fixture).await?;
+    let reuse = api::quote_join(&mut runtime, *node, a).await??;
+    assert!(reuse.retained && reuse.allowed && !reuse.would_activate);
+    assert_eq!(reuse.admission_floor, pending_floor(total)?);
     api::join_agreement(&mut runtime, signer, a).await??;
     assert_eq!(api::get_node_reservation(&mut runtime, *node).await?, total);
     check_portfolios(&mut runtime, &fixture).await?;
@@ -134,7 +163,7 @@ async fn portfolio_follows_miss_exhaustion_and_rollback() -> Result<()> {
 async fn last_active_miss_preserves_the_pending_base_without_a_discount() -> Result<()> {
     let (mut runtime, _dir, _name) = test_runtime().await?;
     let keys: Vec<_> = (0..3).map(|_| random_x_only_pubkey()).collect();
-    let fixture = StorageFixture::new(&mut runtime, 1, &keys).await?;
+    let mut fixture = StorageFixture::new(&mut runtime, 1, &keys).await?;
     let core = Signer::Core(Box::new(Signer::Nobody));
     let (node, signer) = &fixture.hosts[0];
     for (_, host) in &fixture.hosts {
@@ -160,5 +189,245 @@ async fn last_active_miss_preserves_the_pending_base_without_a_discount() -> Res
     assert_eq!(file.status, api::AgreementStatus::Pending);
     assert_eq!(p.active_files, 0);
     assert_eq!(p.reserved_base, file.required_collateral);
+    fixture.agreements.push(pending);
+    check_portfolios(&mut runtime, &fixture).await
+}
+
+#[tokio::test]
+async fn prospective_quotes_use_the_observed_ledger_and_never_reserve_a_slot() -> Result<()> {
+    let (mut runtime, _dir, _name) = test_runtime().await?;
+    let fixture = StorageFixture::new(
+        &mut runtime,
+        0,
+        &[random_x_only_pubkey(), random_x_only_pubkey()],
+    )
+    .await?;
+    let (node, host) = &fixture.hosts[0];
+    let descriptor =
+        |name: &str, size| make_descriptor(name.into(), vec![1; 32], size, 1, "file.txt".into());
+    assert!(
+        api::quote_create_and_join(&mut runtime, *node, descriptor("bad", 3))
+            .await?
+            .is_err()
+    );
+    let first =
+        api::quote_create_and_join(&mut runtime, *node, descriptor("proposed", 16)).await??;
+    assert!(!first.allowed && !first.would_activate && !first.retained);
+    assert_eq!(first.available_stake, Decimal::default());
+    assert!(
+        api::quote_join(&mut runtime, *node, "proposed")
+            .await?
+            .is_err()
+    );
+    let other = api::create_agreement(&mut runtime, host, descriptor("other", 16)).await??;
+    assert_eq!(
+        api::get_agreement(&mut runtime, &other.agreement_id)
+            .await?
+            .unwrap()
+            .ledger_index,
+        first.ledger_index
+    );
+    let proposed =
+        api::quote_create_and_join(&mut runtime, *node, descriptor("proposed", 16)).await??;
+    assert_eq!(proposed.ledger_index, first.ledger_index + 1);
+    assert_ne!(proposed.base, first.base);
+    let atom = Decimal::from("0.000000000000000001");
+    staking::add_stake(
+        &mut runtime,
+        host,
+        sub_decimal(proposed.admission_floor, atom)?,
+    )
+    .await??;
+    assert!(
+        !api::quote_create_and_join(&mut runtime, *node, descriptor("proposed", 16))
+            .await??
+            .allowed
+    );
+    staking::add_stake(&mut runtime, host, atom).await??;
+    let quoted =
+        api::quote_create_and_join(&mut runtime, *node, descriptor("proposed", 16)).await??;
+    assert!(quoted.allowed);
+    let id = api::create_agreement(&mut runtime, host, descriptor("proposed", 16))
+        .await??
+        .agreement_id;
+    assert!(
+        api::quote_create_and_join(&mut runtime, *node, descriptor("proposed", 16))
+            .await?
+            .is_err()
+    );
+    let actual = api::quote_join(&mut runtime, *node, &id).await??;
+    assert_eq!(actual, quoted);
+    api::join_agreement(&mut runtime, host, &id).await??;
+    assert!(api::quote_join(&mut runtime, *node, &id).await?.is_err());
+    assert_eq!(
+        api::get_host_portfolio(&mut runtime, *node)
+            .await??
+            .storage_collateral_required,
+        quoted.ongoing_floor
+    );
+
+    let (peer, signer) = &fixture.hosts[1];
+    staking::add_stake(&mut runtime, signer, quoted.admission_floor).await??;
+    at_height(&mut runtime, quoted.expires_at - 1).await?;
+    let last = api::quote_join(&mut runtime, *peer, &id).await??;
+    assert!(last.allowed);
+    assert_eq!(last.height + 1, last.expires_at);
+    at_height(&mut runtime, quoted.expires_at).await?;
+    assert!(api::quote_join(&mut runtime, *peer, &id).await?.is_err());
+    assert!(
+        api::join_agreement(&mut runtime, signer, &id)
+            .await?
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn blocked_full_withdrawal_can_be_cancelled_to_restore_exit_collateral() -> Result<()> {
+    let (mut runtime, _dir, _name) = test_runtime().await?;
+    let keys: Vec<_> = (0..4).map(|_| random_x_only_pubkey()).collect();
+    let fixture = StorageFixture::new(&mut runtime, 3, &keys).await?;
+    let (id, host) = &fixture.hosts[0];
+    let [a, b, _] = fixture.agreements.as_slice() else {
+        unreachable!()
+    };
+    fixture.join(&mut runtime, Decimal::from("1000")).await?;
+    fixture.challenge(&mut runtime, 2, 0).await?;
+    let maturity = staking::begin_unstake(&mut runtime, host)
+        .await??
+        .withdrawal_height
+        .unwrap();
+    let atom = Decimal::from("0.000000000000000001");
+    let after_exit = pending_floor(fixture.requirements[1])?;
+    let remaining = sub_decimal(after_exit, atom)?;
+    let penalty = mul_decimal(fixture.requirements[2], Decimal::from("30"))?;
+    fixture
+        .reduce_bond(&mut runtime, add_decimal(penalty, remaining)?)
+        .await?;
+    let core = Signer::Core(Box::new(Signer::Nobody));
+    at_height(&mut runtime, 2016).await?;
+    api::expire_challenges(&mut runtime, &core, 2016).await?;
+    api::settle_expired_challenges(&mut runtime, &core).await??;
+    at_height(&mut runtime, maturity).await?;
+    assert_eq!(
+        staking::withdraw_stake(&mut runtime, host).await?,
+        Err(Error::Message("unresolved storage obligations".into()))
+    );
+    assert!(staking::add_stake(&mut runtime, host, atom).await?.is_err());
+    for file in [a, b] {
+        assert_eq!(
+            api::leave_agreement(&mut runtime, host, file).await?,
+            Err(Error::Message(
+                "insufficient collateral after departure".into()
+            ))
+        );
+        assert!(api::is_node_in_agreement(&mut runtime, file, *id).await?);
+    }
+    check_portfolios(&mut runtime, &fixture).await?;
+    assert!(
+        staking::cancel_unstake(&mut runtime, &fixture.hosts[1].1)
+            .await?
+            .is_err()
+    );
+    let before = staking::get_stake(&mut runtime, host).await?.unwrap();
+    assert_eq!(before.withdrawal_height, Some(maturity));
+    assert_eq!(before.stake, remaining);
+    let balance = token::balance(&mut runtime, HolderRef::from(host))
+        .await?
+        .unwrap();
+    let supply = token::total_supply(&mut runtime).await?;
+    runtime.storage.savepoint().await?;
+    let receipt = staking::cancel_unstake(&mut runtime, host).await??;
+    assert_eq!((receipt.matures_at, receipt.bonded), (maturity, remaining));
+    let gas = sub_decimal(supply, token::total_supply(&mut runtime).await?)?;
+    assert_eq!(
+        token::balance(&mut runtime, HolderRef::from(host)).await?,
+        Some(sub_decimal(balance, gas)?)
+    );
+    assert!(staking::cancel_unstake(&mut runtime, host).await?.is_err());
+    assert_eq!(
+        staking::begin_unstake(&mut runtime, host)
+            .await??
+            .withdrawal_height,
+        Some(maturity + 2028)
+    );
+    runtime.storage.rollback().await?;
+    assert_eq!(
+        staking::get_stake(&mut runtime, host).await?.unwrap(),
+        before
+    );
+    staking::cancel_unstake(&mut runtime, host).await??;
+    staking::add_stake(&mut runtime, host, atom).await??;
+    api::leave_agreement(&mut runtime, host, a).await??;
+    assert_eq!(
+        api::get_host_portfolio(&mut runtime, *id)
+            .await??
+            .storage_collateral_required,
+        after_exit
+    );
+    check_portfolios(&mut runtime, &fixture).await
+}
+
+#[tokio::test]
+async fn leaving_the_smaller_file_can_raise_the_floor_and_a_hold_can_block_either_exit()
+-> Result<()> {
+    let (mut runtime, _dir, _name) = test_runtime().await?;
+    let keys: Vec<_> = (0..4).map(|_| random_x_only_pubkey()).collect();
+    let mut fixture = StorageFixture::new(&mut runtime, 0, &keys).await?;
+    let (node, host) = &fixture.hosts[0];
+    for (name, size) in [("large", 1 << 20), ("small", 1)] {
+        let id = api::create_agreement(
+            &mut runtime,
+            host,
+            make_descriptor(name.into(), vec![1; 32], size, 1, name.into()),
+        )
+        .await??
+        .agreement_id;
+        let file = api::get_agreement(&mut runtime, &id).await?.unwrap();
+        fixture.requirements.push(file.required_collateral);
+        fixture.agreements.push(id);
+    }
+    let large = &fixture.agreements[0];
+    let small = &fixture.agreements[1];
+    let total = add_decimal(fixture.requirements[0], fixture.requirements[1])?;
+    fixture.join(&mut runtime, pending_floor(total)?).await?;
+    let floor = api::get_host_portfolio(&mut runtime, *node)
+        .await??
+        .storage_collateral_required;
+    assert!(floor < pending_floor(fixture.requirements[0])?);
+    fixture.reduce_bond(&mut runtime, floor).await?;
+    assert!(
+        api::leave_agreement(&mut runtime, host, small)
+            .await?
+            .is_err()
+    );
+    check_portfolios(&mut runtime, &fixture).await?;
+    runtime.storage.savepoint().await?;
+    fixture.challenge(&mut runtime, 0, 0).await?;
+    assert!(
+        api::leave_agreement(&mut runtime, host, large)
+            .await?
+            .is_err()
+    );
+    check_portfolios(&mut runtime, &fixture).await?;
+    runtime.storage.rollback().await?;
+    api::leave_agreement(&mut runtime, host, large).await??;
+    check_portfolios(&mut runtime, &fixture).await?;
+    let blocked = api::quote_join(&mut runtime, *node, large).await??;
+    assert!(!blocked.allowed && !blocked.would_activate);
+    assert_eq!(blocked.admission_floor, pending_floor(total)?);
+    assert_eq!(blocked.ongoing_floor, floor);
+    assert!(
+        api::join_agreement(&mut runtime, host, large)
+            .await?
+            .is_err()
+    );
+    staking::add_stake(
+        &mut runtime,
+        host,
+        sub_decimal(blocked.admission_floor, floor)?,
+    )
+    .await??;
+    api::join_agreement(&mut runtime, host, large).await??;
     check_portfolios(&mut runtime, &fixture).await
 }

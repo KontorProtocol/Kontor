@@ -401,6 +401,7 @@ async fn storage_only_withdrawal_preserves_escrow_and_rolls_back() -> Result<()>
             Some(sub_decimal(add_decimal(balance.unwrap(), amount)?, fee)?)
         );
         assert!(api::withdraw_stake(&mut runtime, &signer).await?.is_err());
+        assert!(api::cancel_unstake(&mut runtime, &signer).await?.is_err());
         if replay == 0 {
             runtime.storage.rollback_with_footprint(height - 1).await?;
             runtime.set_context(height - 1, None, None, None).await;
@@ -509,7 +510,7 @@ async fn storage_bond_survives_entering_and_leaving_validation() -> Result<()> {
     .agreement_id;
     for _ in 0..3 {
         let peer = funded_signer(&mut runtime).await?;
-        api::add_stake(&mut runtime, &peer, Decimal::from("1")).await??;
+        api::add_stake(&mut runtime, &peer, Decimal::from("100")).await??;
         filestorage::join_agreement(&mut runtime, &peer, &agreement).await??;
     }
     let node = filestorage::join_agreement(&mut runtime, &signer, &agreement)
@@ -526,7 +527,7 @@ async fn storage_bond_survives_entering_and_leaving_validation() -> Result<()> {
     assert_eq!(joined.stake, Decimal::from("100"));
     assert_eq!(
         escrow(&mut runtime).await?,
-        joined.stake + Decimal::from("3")
+        joined.stake + Decimal::from("300")
     );
     assert!(api::begin_unstake(&mut runtime, &signer).await?.is_err());
     advance(&mut runtime, joined.activation_height).await?;
@@ -577,7 +578,10 @@ async fn storage_bond_survives_entering_and_leaving_validation() -> Result<()> {
     let canceled = api::leave_validation(&mut runtime, &signer).await??;
     assert_eq!(canceled.status, ValidatorStatus::Inactive);
     assert_eq!(canceled.stake, bond.stake);
-    assert_eq!(escrow(&mut runtime).await?, bond.stake + Decimal::from("3"));
+    assert_eq!(
+        escrow(&mut runtime).await?,
+        bond.stake + Decimal::from("300")
+    );
     assert!(filestorage::has_storage_obligations(&mut runtime, node).await?);
     Ok(())
 }

@@ -3,6 +3,7 @@ use bitcoin::Network;
 use indexer_types::BlockRow;
 
 use super::api::{self, AgreementStatus, ChallengeStatus};
+use super::settlement_tests::pending_floor;
 use crate::config::DEFAULT_VIEW_GAS_LIMIT;
 use crate::database::queries::insert_block;
 use crate::protocol::coordinator::linked::{execute_view, read_only_factory};
@@ -35,7 +36,7 @@ async fn obligations_survive_departure_and_expiry_and_follow_block_rollback() ->
             Decimal::from("1000"),
         )
         .await??;
-        staking::add_stake(&mut runtime, &signer, Decimal::from("1")).await??;
+        staking::add_stake(&mut runtime, &signer, Decimal::from("100")).await??;
         assert!(!api::has_storage_obligations(&mut runtime, id).await?);
         signers.push((id, signer));
     }
@@ -179,7 +180,7 @@ async fn admission_tracks_bond_withdrawal_and_rollback() -> Result<()> {
         api::join_agreement(&mut runtime, &signer, &agreement).await?,
         Err(Error::Message("no bonded stake".into()))
     );
-    staking::add_stake(&mut runtime, &signer, Decimal::from("1")).await??;
+    staking::add_stake(&mut runtime, &signer, Decimal::from("100")).await??;
 
     for _ in 0..2 {
         insert_block(
@@ -193,6 +194,10 @@ async fn admission_tracks_bond_withdrawal_and_rollback() -> Result<()> {
         .await?;
         runtime.set_context(2, None, None, None).await;
         let withdrawal = staking::begin_unstake(&mut runtime, &signer).await??;
+        let quote =
+            api::quote_join(&mut runtime, signer.signer_id().unwrap(), &agreement).await??;
+        assert!(!quote.allowed);
+        assert_eq!(quote.available_stake, Decimal::default());
         assert_eq!(
             api::join_agreement(&mut runtime, &signer, &agreement).await?,
             Err(Error::Message("withdrawal already requested".into()))
@@ -229,7 +234,7 @@ async fn admission_tracks_bond_withdrawal_and_rollback() -> Result<()> {
         runtime.storage.rollback_with_footprint(1).await?;
         runtime.set_context(1, None, None, None).await;
         let restored = staking::get_stake(&mut runtime, &signer).await?.unwrap();
-        assert_eq!(restored.stake, Decimal::from("1"));
+        assert_eq!(restored.stake, Decimal::from("100"));
         assert_eq!(restored.withdrawal_height, None);
     }
     api::join_agreement(&mut runtime, &signer, &agreement).await??;
@@ -284,8 +289,11 @@ async fn collateral_capacity_uses_frozen_quotes_and_atomic_reservations() -> Res
     let b = &agreements[1];
     assert!(a.required_collateral > Decimal::default());
     assert!(b.required_collateral > a.required_collateral);
+    let first = pending_floor(a.required_collateral)?;
+    let combined = pending_floor(a.required_collateral + b.required_collateral)?;
+    let additional = combined - first;
     let unit = Decimal::from("0.000000000000000001");
-    staking::add_stake(&mut runtime, &hosts[0].1, a.required_collateral - unit).await??;
+    staking::add_stake(&mut runtime, &hosts[0].1, first - unit).await??;
     assert_eq!(
         api::join_agreement(&mut runtime, &hosts[0].1, &a.agreement_id).await?,
         Err(Error::Message("insufficient unreserved collateral".into()))
@@ -332,7 +340,7 @@ async fn collateral_capacity_uses_frozen_quotes_and_atomic_reservations() -> Res
     );
 
     for (_, signer) in &hosts[1..] {
-        staking::add_stake(&mut runtime, signer, a.required_collateral).await??;
+        staking::add_stake(&mut runtime, signer, first).await??;
         api::join_agreement(&mut runtime, signer, &a.agreement_id).await??;
     }
     // Creating/activating other agreements must never reprice an existing hold.
@@ -364,7 +372,7 @@ async fn collateral_capacity_uses_frozen_quotes_and_atomic_reservations() -> Res
             .required_collateral,
         b.required_collateral
     );
-    staking::add_stake(&mut runtime, &hosts[0].1, b.required_collateral).await??;
+    staking::add_stake(&mut runtime, &hosts[0].1, additional).await??;
     api::join_agreement(&mut runtime, &hosts[0].1, &b.agreement_id).await??;
     let total = a.required_collateral + b.required_collateral;
     assert_eq!(
@@ -385,7 +393,7 @@ async fn collateral_capacity_uses_frozen_quotes_and_atomic_reservations() -> Res
         .await?;
         runtime.set_context(2, None, None, None).await;
         for (_, signer) in &hosts[1..] {
-            staking::add_stake(&mut runtime, signer, b.required_collateral).await??;
+            staking::add_stake(&mut runtime, signer, additional).await??;
             api::join_agreement(&mut runtime, signer, &b.agreement_id).await??;
         }
         api::leave_agreement(&mut runtime, &hosts[0].1, &b.agreement_id).await??;
@@ -465,7 +473,7 @@ async fn collateral_capacity_uses_frozen_quotes_and_atomic_reservations() -> Res
             .await?
             .unwrap()
             .stake,
-        total
+        combined
     );
     assert!(
         staking::get_validator(&mut runtime, &hosts[0].1)
@@ -494,7 +502,7 @@ async fn pending_agreements_expire_at_the_exclusive_deadline() -> Result<()> {
             Decimal::from("1000"),
         )
         .await??;
-        staking::add_stake(&mut runtime, &signer, Decimal::from("10")).await??;
+        staking::add_stake(&mut runtime, &signer, Decimal::from("100")).await??;
         hosts.push((id, signer));
     }
     let descriptor = |id: &str| make_descriptor(id.into(), vec![1; 32], 16, 100, "file".into());
@@ -554,19 +562,20 @@ async fn pending_agreements_expire_at_the_exclusive_deadline() -> Result<()> {
     )?;
     let service = OwnerService::new();
     let address = super::address();
-    let expression = "get-agreement(\"late\")";
-    let direct = runtime.execute(None, None, &address, expression).await?;
-    assert_eq!(
-        execute_view(
-            &service,
-            pool.get().await?,
-            Network::Regtest,
-            (address.name, address.height, address.tx_index),
-            expression.to_owned()
-        )
-        .await?,
-        Ok(direct)
-    );
+    for expression in ["get-agreement(\"late\")", "quote-join(999, \"timely\")"] {
+        let direct = runtime.execute(None, None, &address, expression).await?;
+        assert_eq!(
+            execute_view(
+                &service,
+                pool.get().await?,
+                Network::Regtest,
+                (address.name.clone(), address.height, address.tx_index),
+                expression.to_owned()
+            )
+            .await?,
+            Ok(direct)
+        );
+    }
     let expired = api::get_agreement(&mut runtime, "late").await?.unwrap();
     assert_eq!(expired.status, AgreementStatus::Expired);
     assert_eq!(
@@ -585,6 +594,8 @@ async fn pending_agreements_expire_at_the_exclusive_deadline() -> Result<()> {
         .await?
         .unwrap()
         .required_collateral;
+    // Expired reservations must be releasable even when the active file alone is underfunded.
+    staking::slash(&mut runtime, &core, hosts[0].0, Decimal::from("99")).await??;
     for (id, signer) in &hosts[..2] {
         assert_eq!(
             api::get_node_reservation(&mut runtime, *id).await?,
