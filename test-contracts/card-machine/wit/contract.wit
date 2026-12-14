@@ -1,0 +1,163 @@
+package root:component;
+
+world root {
+  use kontor:built-in/pagination.{cursor-request};
+  include kontor:built-in/built-in;
+  use kontor:built-in/context.{view-context, proc-context, contract};
+  use kontor:built-in/context-types.{holder-ref};
+  use kontor:built-in/error.{error};
+  use kontor:built-in/numbers-types.{decimal};
+  use kontor:built-in/file-registry-types.{raw-file-descriptor};
+
+  record attribute {
+    key: string,
+    value: string,
+  }
+
+  /// A card type. Holders own a quantity of it; there is no per-copy identity.
+  record card-info {
+    card-id: string,
+    /// Relative draw weight. The chance of drawing this card is
+    /// `weight / total-weight`.
+    weight: u64,
+    /// The filestorage agreement backing this card's file.
+    agreement-id: string,
+  }
+
+  /// The next cursor is the last returned card id when another item exists.
+  record card-page {
+    items: list<card-info>,
+    next: option<string>,
+  }
+
+  record card-balance {
+    card-id: string,
+    amount: u64,
+  }
+
+  /// The next cursor is the last returned card id when another item exists.
+  record balance-page {
+    items: list<card-balance>,
+    next: option<string>,
+  }
+
+  record ticket-info {
+    ticket-id: string,
+    /// Who receives the card, whoever calls `reveal`.
+    buyer: holder-ref,
+    /// The block whose entropy decides the card.
+    reveal-height: u64,
+  }
+
+  record card-transfer {
+    card-id: string,
+    src: holder-ref,
+    dst: holder-ref,
+    amount: u64,
+  }
+
+  /// Records the signer as the owner. Sales start closed.
+  export init: func(ctx: borrow<proc-context>) -> contract;
+
+  // ─────────────────────────────────────────────────────────────────
+  // Setup (owner only, before `open`)
+  // ─────────────────────────────────────────────────────────────────
+
+  /// Add a card type backed by a new filestorage agreement created from
+  /// `file-descriptor`.
+  ///
+  /// - `card-id` must be new, non-empty and at most 64 bytes.
+  /// - `weight` must be positive.
+  /// - `attributes`: at most 32 entries, unique non-empty keys of at most 64
+  ///   bytes, values of at most 2048 bytes. Immutable once set.
+  /// - At most 256 cards.
+  export add-card: func(
+    ctx: borrow<proc-context>,
+    card-id: string,
+    weight: u64,
+    attributes: list<attribute>,
+    file-descriptor: raw-file-descriptor
+  ) -> result<card-info, error>;
+
+  /// Remove a card type. Its filestorage agreement is left as is: a file id
+  /// stays taken, so re-adding the card needs a descriptor with a new file id.
+  export remove-card: func(ctx: borrow<proc-context>, card-id: string) -> result<_, error>;
+
+  /// Open sales at `price` (native token, positive). Requires at least one card
+  /// and every card's agreement to be active. Freezes the card table and the
+  /// price permanently.
+  export open: func(ctx: borrow<proc-context>, price: decimal) -> result<_, error>;
+
+  // ─────────────────────────────────────────────────────────────────
+  // Sales
+  // ─────────────────────────────────────────────────────────────────
+
+  /// Pay `price` to the owner and receive a ticket for one card. The card is
+  /// decided by the entropy of the next block, so it cannot be known or
+  /// obtained in this call. Returns the ticket id.
+  export buy: func(ctx: borrow<proc-context>) -> result<string, error>;
+
+  /// Turn a ticket into its card. Callable by anyone once the ticket's
+  /// reveal height is reached; the card always goes to the ticket's buyer.
+  /// A ticket revealed after its block has left the entropy window (144
+  /// blocks) yields the card with the highest weight. Returns the card id.
+  export reveal: func(ctx: borrow<proc-context>, ticket-id: string) -> result<string, error>;
+
+  // ─────────────────────────────────────────────────────────────────
+  // Holding (same semantics as the native token, per card)
+  // ─────────────────────────────────────────────────────────────────
+
+  export transfer: func(
+    ctx: borrow<proc-context>,
+    card-id: string,
+    dst: holder-ref,
+    amount: u64
+  ) -> result<card-transfer, error>;
+
+  /// Move `amount` of a card to UTXO `(current txid, vout)`. Kontor does not
+  /// watch UTXO spends: spend that output with a Kontor transaction that
+  /// calls `detach`, or the cards stay with the spent UTXO.
+  export attach: func(
+    ctx: borrow<proc-context>,
+    card-id: string,
+    vout: u32,
+    amount: u64
+  ) -> result<card-transfer, error>;
+
+  /// Move every copy of a card held by the UTXO being spent to the payer of
+  /// this operation.
+  export detach: func(ctx: borrow<proc-context>, card-id: string) -> result<card-transfer, error>;
+
+  // ─────────────────────────────────────────────────────────────────
+  // Views
+  // ─────────────────────────────────────────────────────────────────
+
+  export owner: func(ctx: borrow<view-context>) -> holder-ref;
+  export is-open: func(ctx: borrow<view-context>) -> bool;
+  /// None until sales open.
+  export price: func(ctx: borrow<view-context>) -> option<decimal>;
+  export card-count: func(ctx: borrow<view-context>) -> u64;
+  export total-weight: func(ctx: borrow<view-context>) -> u64;
+  /// The card an expired ticket yields. None until sales open.
+  export fallback-card: func(ctx: borrow<view-context>) -> option<string>;
+
+  export get-card: func(ctx: borrow<view-context>, card-id: string) -> option<card-info>;
+  export get-attributes: func(ctx: borrow<view-context>, card-id: string) -> list<attribute>;
+
+  /// Cards in card-id order, strictly after `after` when set. This is also
+  /// the order the draw walks. An absent limit defaults to 100; the limit is
+  /// capped at 100 and zero returns an empty page.
+  export cards: func(ctx: borrow<view-context>, pagination: cursor-request) -> card-page;
+
+  export balance: func(ctx: borrow<view-context>, holder: holder-ref, card-id: string) -> u64;
+
+  /// A holder's cards in card-id order. Same cursor and limit rules as
+  /// `cards`. An invalid holder reference returns an empty page.
+  export balances: func(
+    ctx: borrow<view-context>,
+    holder: holder-ref,
+    pagination: cursor-request
+  ) -> balance-page;
+
+  export get-ticket: func(ctx: borrow<view-context>, ticket-id: string) -> option<ticket-info>;
+}
