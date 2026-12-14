@@ -2,7 +2,10 @@
 
 This guide covers the fresh V1 contract set. Use an SDK built from the same
 interfaces as the network. The SDK generates the three bindings from the
-native WIT during its build.
+native WIT during its build. These bindings include runtime-only methods.
+Never submit calls that take a `core-context` in WIT, such as `slash`,
+`setSigmaMin` or `generateChallengesForBlock`. A wallet cannot authorize
+them and can still pay execution gas.
 
 ## Before creating an agreement
 
@@ -42,7 +45,9 @@ const join = await files.quoteCreateAndJoin(nodeId, file);
 Here `file` is a `Filestorage.RawFileDescriptor` from file preparation and
 `nodeId` is the host's signer ID as a bigint. Use `quoteJoin(nodeId, fileId)`
 when the agreement already exists. Invalid descriptors fail before a fee,
-slot or NFT is created. Keep the signer's liquid creation burn separate from
+slot or NFT is created. Handle the structured contract error instead of
+matching its text. Invalid padding now returns `validation`. An empty
+file ID still returns `message`. Keep the signer's liquid creation burn separate from
 the host's admission floor. A successful NFT mint with storage pays the
 creation fee once. A separate failed join leaves an earlier successful
 creation intact even if bundled in the same transaction.
@@ -122,7 +127,8 @@ be cancelled. See [worked examples](storage-portfolio.md).
 
 Build history from confirmed successful receipts. Use the receipt stream
 with `contract`, `func` and `signer_id` filters for the holder's staking
-calls. Label `withdraw-stake` **Completed** with requested and paid amounts,
+calls. For example, add `contract=staking_0_0&func=withdraw-stake&signer_id=7`
+to a stream request with a start position or cursor. Label `withdraw-stake` **Completed** with requested and paid amounts,
 even for a zero payout. Label `cancel-unstake` **Cancelled**. Also read
 `slash` results without the holder signer filter, since settlement invokes
 them. Match `node-id` and a populated `cleared` to show exhaustion separately.

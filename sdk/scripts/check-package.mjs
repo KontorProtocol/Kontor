@@ -71,6 +71,8 @@ declare const session: KontorSession;
 const storage = session.bind(Filestorage.Contract, "filestorage@0.0");
 const staking = session.bind(Staking.Contract, "staking@0.0");
 const nft = session.bind(Nft.Contract, "nft@0.0");
+declare const file: Filestorage.RawFileDescriptor;
+const terms: Filestorage.CreateQuote = await storage.quoteCreate(file);
 const portfolio: Filestorage.Portfolio = await storage.getHostPortfolio(7n);
 const status: Staking.WithdrawalStatus = await staking.getWithdrawalStatus("7");
 const leaves: bigint = storagePaddedLength(1024n);
