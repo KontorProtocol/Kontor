@@ -218,6 +218,7 @@ impl Population {
             let filename = format!("workload-{index}.bin");
             let mut data = seed.to_vec();
             data.extend_from_slice(&nonce);
+            data.resize(1024, 0);
             let (_, metadata) = prepare_file(&data, &filename, &nonce)?;
             ensure!(
                 file_ids.insert(metadata.file_id.clone()),

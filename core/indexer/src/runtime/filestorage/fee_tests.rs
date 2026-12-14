@@ -42,7 +42,7 @@ const LIMIT: u64 = 100_000;
 
 // Measure execution independently of the token debit. Failed operations still
 // pay for execution, but release their deposit and roll back the contract burn.
-async fn paid(
+pub(super) async fn paid(
     runtime: &mut Runtime,
     actor: &Signer,
     payer: &Signer,
@@ -115,7 +115,7 @@ async fn creation_reserves_gas_then_burns_before_charging_new_deposits() -> Resu
     runtime
         .set_context(1, Some(TransactionContext::builder().build()), None, None)
         .await;
-    let descriptor = make_descriptor("fee".into(), vec![1; 32], 16, 100, "fee.txt".into());
+    let descriptor = make_descriptor("fee".into(), vec![1; 32], 256, 1024, "fee.txt".into());
     let quote = api::quote_create(&mut runtime, descriptor.clone()).await??;
     let join = api::quote_create_and_join(
         &mut runtime,
@@ -191,7 +191,7 @@ async fn sponsored_mint_burns_once_and_only_commits_with_its_agreement() -> Resu
     runtime
         .set_context(1, Some(TransactionContext::builder().build()), None, None)
         .await;
-    let descriptor = make_descriptor("art".into(), vec![1; 32], 16, 100, "art.txt".into());
+    let descriptor = make_descriptor("art".into(), vec![1; 32], 256, 1024, "art.txt".into());
     let quote = api::quote_create(&mut runtime, descriptor.clone()).await??;
     assert_eq!(quote.burn, creation_burn(quote.base));
     let mint = nft::api::wave::mint_call_expr("nft", vec![], descriptor.clone());
@@ -314,7 +314,13 @@ async fn departure_burns_only_for_an_allowed_active_exit() -> Result<()> {
     api::create_agreement(
         &mut runtime,
         actor,
-        make_descriptor("pending".into(), vec![1; 32], 16, 100, "pending.txt".into()),
+        make_descriptor(
+            "pending".into(),
+            vec![1; 32],
+            256,
+            1024,
+            "pending.txt".into(),
+        ),
     )
     .await??;
     api::join_agreement(&mut runtime, actor, "pending").await??;

@@ -47,8 +47,8 @@ async fn nft_cursor_pages_seek_and_survive_membership_changes() -> Result<()> {
             make_descriptor(
                 format!("file-{i:03}"),
                 vec![1; 32],
-                16,
-                10,
+                256,
+                1024,
                 "file.txt".into(),
             ),
         )

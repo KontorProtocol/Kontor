@@ -57,8 +57,8 @@ async fn test_native_nft_attach_contract() -> Result<()> {
     let file_descriptor = test_utils::make_descriptor(
         file_id.to_string(),
         vec![1u8; 32],
-        16,
-        10,
+        256,
+        1024,
         format!("{file_id}.txt"),
     );
     let mint_inst = Inst {

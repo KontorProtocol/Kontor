@@ -30,12 +30,12 @@ async fn join_n_distinct(runtime: &mut Runtime, agreement_id: &str, n: usize) ->
 
 async fn prepare_real_descriptor() -> Result<RawFileDescriptor> {
     let root: Vec<u8> = [0u8; 32].to_vec();
-    let padded_len: u64 = 16; // 2^4
+    let padded_len: u64 = 256; // One codeword padded to depth 8.
     Ok(make_descriptor(
         "test_file".to_string(),
         root,
         padded_len,
-        100,
+        1024,
         "test_file.txt".to_string(),
     ))
 }
@@ -80,8 +80,8 @@ async fn filestorage_empty_file_id_fails(runtime: &mut Runtime) -> Result<()> {
     let descriptor = make_descriptor(
         "".to_string(),
         vec![0u8; 32],
-        16,
-        10,
+        256,
+        1024,
         "empty.txt".to_string(),
     );
     let err = filestorage::create_agreement(runtime, &signer, descriptor).await?;
@@ -99,8 +99,8 @@ async fn filestorage_get_all_active_agreements(runtime: &mut Runtime) -> Result<
         make_descriptor(
             "all_active_1".to_string(),
             vec![11u8; 32],
-            16,
-            10,
+            256,
+            1024,
             "all_active_1.txt".to_string(),
         ),
     )
@@ -123,8 +123,8 @@ async fn filestorage_get_all_active_agreements(runtime: &mut Runtime) -> Result<
         make_descriptor(
             "all_active_2".to_string(),
             vec![12u8; 32],
-            16,
-            10,
+            256,
+            1024,
             "all_active_2.txt".to_string(),
         ),
     )
@@ -162,8 +162,8 @@ async fn filestorage_count_increments(runtime: &mut Runtime) -> Result<()> {
     let d1 = make_descriptor(
         "count_file_1".to_string(),
         vec![9u8; 32],
-        16,
-        100,
+        256,
+        1024,
         "count_file_1.txt".to_string(),
     );
     filestorage::create_agreement(runtime, &signer, d1).await??;
@@ -174,7 +174,7 @@ async fn filestorage_count_increments(runtime: &mut Runtime) -> Result<()> {
         "another_file".to_string(),
         vec![7u8; 32],
         256,
-        200,
+        1024,
         "another.txt".to_string(),
     );
     filestorage::create_agreement(runtime, &signer, d2).await??;
@@ -190,7 +190,7 @@ async fn filestorage_duplicate_fails(runtime: &mut Runtime) -> Result<()> {
         "dup_file".to_string(),
         vec![1u8; 32],
         256,
-        200,
+        1024,
         "dup.txt".to_string(),
     );
 
@@ -206,7 +206,7 @@ async fn filestorage_invalid_root_fails(runtime: &mut Runtime) -> Result<()> {
         "bad_root".to_string(),
         vec![1u8; 31],
         256,
-        200,
+        1024,
         "bad.txt".to_string(),
     );
 
@@ -223,22 +223,22 @@ async fn filestorage_invalid_padded_len_fails(runtime: &mut Runtime) -> Result<(
         "zero_padded".to_string(),
         vec![1u8; 32],
         0,
-        0,
+        1024,
         "zero.txt".to_string(),
     );
     let err = filestorage::create_agreement(runtime, &signer, descriptor).await?;
-    assert!(matches!(err, Err(Error::Message(_))));
+    assert!(matches!(err, Err(Error::Validation(_))));
 
     // padded_len not a power of 2 should fail
     let descriptor = make_descriptor(
         "bad_padded".to_string(),
         vec![1u8; 32],
         15,
-        10,
+        1024,
         "bad.txt".to_string(),
     );
     let err = filestorage::create_agreement(runtime, &signer, descriptor).await?;
-    assert!(matches!(err, Err(Error::Message(_))));
+    assert!(matches!(err, Err(Error::Validation(_))));
 
     Ok(())
 }
@@ -252,8 +252,8 @@ async fn filestorage_join_agreement(runtime: &mut Runtime) -> Result<()> {
     let descriptor = make_descriptor(
         "join_test".to_string(),
         vec![2u8; 32],
-        16,
-        10,
+        256,
+        1024,
         "join.txt".to_string(),
     );
 
@@ -286,7 +286,7 @@ async fn filestorage_admission_checks_bond(runtime: &mut Runtime) -> Result<()> 
             filestorage::create_agreement(
                 runtime,
                 &signer,
-                make_descriptor(name.into(), vec![1; 32], 16, 100, "file.txt".into()),
+                make_descriptor(name.into(), vec![1; 32], 256, 1024, "file.txt".into()),
             )
             .await??
             .agreement_id,
@@ -377,8 +377,8 @@ async fn filestorage_join_activates_at_min_nodes(runtime: &mut Runtime) -> Resul
     let descriptor = make_descriptor(
         "activate_test".to_string(),
         vec![3u8; 32],
-        16,
-        10,
+        256,
+        1024,
         "activate.txt".to_string(),
     );
 
@@ -421,8 +421,8 @@ async fn filestorage_double_join_fails(runtime: &mut Runtime) -> Result<()> {
     let descriptor = make_descriptor(
         "double_join_test".to_string(),
         vec![4u8; 32],
-        16,
-        10,
+        256,
+        1024,
         "double.txt".to_string(),
     );
 
@@ -453,8 +453,8 @@ async fn filestorage_leave_agreement(runtime: &mut Runtime) -> Result<()> {
     let descriptor = make_descriptor(
         "leave_test".to_string(),
         vec![5u8; 32],
-        16,
-        10,
+        256,
+        1024,
         "leave.txt".to_string(),
     );
 
@@ -484,8 +484,8 @@ async fn filestorage_leave_nonmember_fails(runtime: &mut Runtime) -> Result<()> 
     let descriptor = make_descriptor(
         "leave_nonmember_test".to_string(),
         vec![6u8; 32],
-        16,
-        10,
+        256,
+        1024,
         "leave_nonmember.txt".to_string(),
     );
 
@@ -515,8 +515,8 @@ async fn filestorage_rejects_leave_at_replication_floor(runtime: &mut Runtime) -
     let descriptor = make_descriptor(
         "no_deactivate_test".to_string(),
         vec![7u8; 32],
-        16,
-        10,
+        256,
+        1024,
         "no_deactivate.txt".to_string(),
     );
 
@@ -552,8 +552,8 @@ async fn filestorage_is_node_in_agreement(runtime: &mut Runtime) -> Result<()> {
     let descriptor = make_descriptor(
         "is_node_test".to_string(),
         vec![8u8; 32],
-        16,
-        10,
+        256,
+        1024,
         "is_node.txt".to_string(),
     );
 
@@ -592,8 +592,8 @@ async fn filestorage_rejoin_after_leave(runtime: &mut Runtime) -> Result<()> {
     let descriptor = make_descriptor(
         "rejoin_test".to_string(),
         vec![9u8; 32],
-        16,
-        10,
+        256,
+        1024,
         "rejoin.txt".to_string(),
     );
 
@@ -636,8 +636,8 @@ async fn filestorage_join_after_activation_not_reactivated(runtime: &mut Runtime
     let descriptor = make_descriptor(
         "no_reactivate_test".to_string(),
         vec![10u8; 32],
-        16,
-        10,
+        256,
+        1024,
         "no_reactivate.txt".to_string(),
     );
 
@@ -671,8 +671,8 @@ async fn challenge_gen_smoke_test(runtime: &mut Runtime) -> Result<()> {
     let descriptor = make_descriptor(
         "challenge_smoke_test".to_string(),
         vec![1u8; 32],
-        16,
-        100,
+        256,
+        1024,
         "smoke.txt".to_string(),
     );
     let created = filestorage::create_agreement(runtime, &signer, descriptor).await??;
@@ -710,8 +710,8 @@ async fn challenge_gen_with_lucky_hash(runtime: &mut Runtime) -> Result<()> {
     let descriptor = make_descriptor(
         "lucky_hash_test".to_string(),
         vec![1u8; 32],
-        16,
-        100,
+        256,
+        1024,
         "lucky.txt".to_string(),
     );
     let created = filestorage::create_agreement(runtime, &signer, descriptor).await??;
@@ -774,7 +774,7 @@ async fn challenge_gen_skips_already_challenged(runtime: &mut Runtime) -> Result
     let a = filestorage::create_agreement(
         runtime,
         &signer,
-        make_descriptor("skip_a".into(), vec![1u8; 32], 16, 100, "a.txt".into()),
+        make_descriptor("skip_a".into(), vec![1u8; 32], 256, 1024, "a.txt".into()),
     )
     .await??;
     let a_nodes = join_n_distinct(runtime, &a.agreement_id, 3).await?;
@@ -782,7 +782,7 @@ async fn challenge_gen_skips_already_challenged(runtime: &mut Runtime) -> Result
     let b = filestorage::create_agreement(
         runtime,
         &signer,
-        make_descriptor("skip_b".into(), vec![1u8; 32], 16, 100, "b.txt".into()),
+        make_descriptor("skip_b".into(), vec![1u8; 32], 256, 1024, "b.txt".into()),
     )
     .await??;
     join_n_distinct(runtime, &b.agreement_id, 3).await?;

@@ -12,8 +12,8 @@ fn file_descriptor(file_id: &str, root_seed: u8) -> RawFileDescriptor {
     make_descriptor(
         file_id.to_string(),
         vec![root_seed; 32],
-        16,
-        10,
+        256,
+        1024,
         format!("{file_id}.txt"),
     )
 }

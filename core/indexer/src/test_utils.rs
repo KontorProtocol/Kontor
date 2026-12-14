@@ -870,8 +870,8 @@ pub fn create_fake_file_metadata(file_id: &str, filename: &str) -> FileMeta {
         .object_id(format!("obj_{}", file_id))
         .nonce(nonce.to_vec())
         .root(root)
-        .padded_len(1024)
-        .original_size(512)
+        .padded_len(256)
+        .original_size(1024)
         .filename(filename.to_string())
         .build()
 }
@@ -964,17 +964,17 @@ pub mod bls_test {
 /// Deterministically prepare a file for PoR proving (filename doubles as the
 /// nonce, matching the e2e tests so the resulting metadata/root line up with
 /// the agreements they register).
-fn prepare_por_file(content: &[u8], filename: &str) -> (api::PreparedFile, api::FileMetadata) {
+pub fn prepare_por_file(data: &[u8], filename: &str) -> (api::PreparedFile, api::FileMetadata) {
     let mut nonce = [0u8; 32];
     for (i, b) in filename.bytes().enumerate().take(32) {
         nonce[i] = b;
     }
-    api::prepare_file(content, filename, &nonce).expect("prepare_file")
+    api::prepare_file(data, filename, &nonce).expect("prepare_file")
 }
 
 /// A single-file proof for file2.txt at height 20,000 with seed 99.
 pub fn por_single_file_proof_bytes(prover_id: u64, num_challenges: usize) -> Result<Vec<u8>> {
-    let (prepared, metadata) = prepare_por_file(b"Second file with different content", "file2.txt");
+    let (prepared, metadata) = prepare_por_file(&[b'2'; 1024], "file2.txt");
     let mut ledger = FileLedger::new();
     ledger.add_file(&metadata)?;
     let challenge = Challenge::new(
@@ -999,12 +999,9 @@ pub fn por_single_file_proof_bytes(prover_id: u64, num_challenges: usize) -> Res
 /// proven) to match the on-chain ledger state at verify time.
 /// `num_challenges` must equal the contract's `s_chal`.
 pub fn por_cross_block_proof_bytes(prover_id: u64, num_challenges: usize) -> Result<Vec<u8>> {
-    let (prepared_a, metadata_a) =
-        prepare_por_file(b"Content of file A for cross-block", "cross_a.txt");
-    let (prepared_b, metadata_b) =
-        prepare_por_file(b"Content of file B for cross-block", "cross_b.txt");
-    let (_prepared_c, metadata_c) =
-        prepare_por_file(b"Content of file C - new agreement", "cross_c.txt");
+    let (prepared_a, metadata_a) = prepare_por_file(&[b'A'; 7162], "cross_a.txt");
+    let (prepared_b, metadata_b) = prepare_por_file(&[b'B'; 7162], "cross_b.txt");
+    let (_prepared_c, metadata_c) = prepare_por_file(&[b'C'; 7162], "cross_c.txt");
     let mut ledger = FileLedger::new();
     ledger.add_file(&metadata_a)?;
     ledger.add_file(&metadata_b)?;

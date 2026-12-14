@@ -176,7 +176,7 @@ async fn last_active_miss_preserves_the_pending_base_without_a_discount() -> Res
     let pending = api::create_agreement(
         &mut runtime,
         signer,
-        make_descriptor("later".into(), vec![1; 32], 16, 100, "later.txt".into()),
+        make_descriptor("later".into(), vec![1; 32], 256, 1024, "later.txt".into()),
     )
     .await??
     .agreement_id;
@@ -204,14 +204,14 @@ async fn prospective_quotes_use_the_observed_ledger_and_never_reserve_a_slot() -
     .await?;
     let (node, host) = &fixture.hosts[0];
     let descriptor =
-        |name: &str, size| make_descriptor(name.into(), vec![1; 32], size, 1, "file.txt".into());
+        |name: &str, size| make_descriptor(name.into(), vec![1; 32], size, 1024, "file.txt".into());
     assert!(
         api::quote_create_and_join(&mut runtime, *node, descriptor("bad", 3))
             .await?
             .is_err()
     );
     let first =
-        api::quote_create_and_join(&mut runtime, *node, descriptor("proposed", 16)).await??;
+        api::quote_create_and_join(&mut runtime, *node, descriptor("proposed", 256)).await??;
     assert!(!first.allowed && !first.would_activate && !first.retained);
     assert_eq!(first.available_stake, Decimal::default());
     assert!(
@@ -219,7 +219,7 @@ async fn prospective_quotes_use_the_observed_ledger_and_never_reserve_a_slot() -
             .await?
             .is_err()
     );
-    let other = api::create_agreement(&mut runtime, host, descriptor("other", 16)).await??;
+    let other = api::create_agreement(&mut runtime, host, descriptor("other", 256)).await??;
     assert_eq!(
         api::get_agreement(&mut runtime, &other.agreement_id)
             .await?
@@ -228,7 +228,7 @@ async fn prospective_quotes_use_the_observed_ledger_and_never_reserve_a_slot() -
         first.ledger_index
     );
     let proposed =
-        api::quote_create_and_join(&mut runtime, *node, descriptor("proposed", 16)).await??;
+        api::quote_create_and_join(&mut runtime, *node, descriptor("proposed", 256)).await??;
     assert_eq!(proposed.ledger_index, first.ledger_index + 1);
     assert_ne!(proposed.base, first.base);
     let atom = Decimal::from("0.000000000000000001");
@@ -239,19 +239,19 @@ async fn prospective_quotes_use_the_observed_ledger_and_never_reserve_a_slot() -
     )
     .await??;
     assert!(
-        !api::quote_create_and_join(&mut runtime, *node, descriptor("proposed", 16))
+        !api::quote_create_and_join(&mut runtime, *node, descriptor("proposed", 256))
             .await??
             .allowed
     );
     staking::add_stake(&mut runtime, host, atom).await??;
     let quoted =
-        api::quote_create_and_join(&mut runtime, *node, descriptor("proposed", 16)).await??;
+        api::quote_create_and_join(&mut runtime, *node, descriptor("proposed", 256)).await??;
     assert!(quoted.allowed);
-    let id = api::create_agreement(&mut runtime, host, descriptor("proposed", 16))
+    let id = api::create_agreement(&mut runtime, host, descriptor("proposed", 256))
         .await??
         .agreement_id;
     assert!(
-        api::quote_create_and_join(&mut runtime, *node, descriptor("proposed", 16))
+        api::quote_create_and_join(&mut runtime, *node, descriptor("proposed", 256))
             .await?
             .is_err()
     );
@@ -377,14 +377,32 @@ async fn leaving_the_smaller_file_can_raise_the_floor_and_a_hold_can_block_eithe
     let keys: Vec<_> = (0..4).map(|_| random_x_only_pubkey()).collect();
     let mut fixture = StorageFixture::new(&mut runtime, 0, &keys).await?;
     let (node, host) = &fixture.hosts[0];
-    for (name, size) in [("large", 1 << 20), ("small", 1)] {
-        let id = api::create_agreement(
-            &mut runtime,
-            host,
-            make_descriptor(name.into(), vec![1; 32], size, 1, name.into()),
-        )
-        .await??
-        .agreement_id;
+    // Freeze the small base at genesis. Two independent activations make the
+    // later large file expensive enough that losing the discount raises the floor.
+    let small = api::create_agreement(
+        &mut runtime,
+        host,
+        make_descriptor("small".into(), vec![1; 32], 256, 1024, "small".into()),
+    )
+    .await??;
+    let peers: Vec<_> = (0..3).map(|_| random_x_only_pubkey()).collect();
+    StorageFixture::new(&mut runtime, 2, &peers)
+        .await?
+        .join(&mut runtime, Decimal::from("1000"))
+        .await?;
+    let large = api::create_agreement(
+        &mut runtime,
+        host,
+        make_descriptor(
+            "large".into(),
+            vec![1; 32],
+            1 << 22,
+            100 << 20,
+            "large".into(),
+        ),
+    )
+    .await??;
+    for id in [large.agreement_id, small.agreement_id] {
         let file = api::get_agreement(&mut runtime, &id).await?.unwrap();
         fixture.requirements.push(file.required_collateral);
         fixture.agreements.push(id);
@@ -452,7 +470,7 @@ async fn a_pending_hold_can_expire_before_another_file_activates() -> Result<()>
     let later = api::create_agreement(
         &mut runtime,
         host,
-        make_descriptor("later".into(), vec![1; 32], 16, 100, "later.txt".into()),
+        make_descriptor("later".into(), vec![1; 32], 256, 1024, "later.txt".into()),
     )
     .await??
     .agreement_id;
