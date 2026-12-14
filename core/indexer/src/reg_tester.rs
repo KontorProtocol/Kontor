@@ -793,7 +793,7 @@ impl RegTesterInner {
     pub async fn view(&self, contract_address: &ContractAddress, expr: &str) -> Result<String> {
         let result = self.kontor_client.view(contract_address, expr).await?;
         match result {
-            ViewResult::Ok { value } => Ok(value),
+            ViewResult::Ok { value, .. } => Ok(value),
             ViewResult::Err { message } => Err(anyhow!("{}", message)),
         }
     }
@@ -1904,7 +1904,7 @@ impl RegTesterCluster {
         poll_nodes!(self, timeout_secs, expr.to_string(), |node| {
             matches!(
                 node.view(contract, expr).await?,
-                indexer_types::ViewResult::Ok { value } if check(&value)
+                indexer_types::ViewResult::Ok { value, .. } if check(&value)
             )
         })
     }

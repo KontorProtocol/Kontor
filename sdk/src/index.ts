@@ -94,6 +94,7 @@ export { ContractAddress } from "./canonical/ContractAddress.js";
 export { UpgradeClient } from "./upgrades.js";
 export type {
   ExecutionContextInfo,
+  ViewSnapshot,
   SimulationReport,
   SimulationPreview,
   ProtocolDescriptor,

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use anyhow::Result;
 use num::BigInt;
 
-use super::settlement_tests::{StorageFixture, at_height};
+use super::settlement_tests::{StorageFixture, at_height, pending_floor};
 use super::{address, api};
 use crate::database::queries::{get_contract_id_from_address, get_contract_signer_id};
 use crate::reg_tester::random_x_only_pubkey;
@@ -239,7 +239,16 @@ async fn check_simultaneous_misses(last_replica: bool) -> Result<()> {
     )
     .await??;
     for (i, (_, signer)) in fixture.hosts.iter().enumerate() {
-        staking::add_stake(&mut runtime, signer, if i == 0 { bond } else { reserved }).await??;
+        staking::add_stake(
+            &mut runtime,
+            signer,
+            if i == 0 {
+                bond
+            } else {
+                pending_floor(reserved)?
+            },
+        )
+        .await??;
         for file in &fixture.agreements {
             api::join_agreement(&mut runtime, signer, file).await??;
         }
@@ -504,7 +513,7 @@ async fn exhaustion_preserves_shared_and_distinct_survivors_across_account_flush
     let keys: Vec<_> = (0..2 + 2 * files).map(|_| random_x_only_pubkey()).collect();
     let fixture = StorageFixture::new(&mut runtime, files, &keys).await?;
     for (_, signer) in &fixture.hosts {
-        staking::add_stake(&mut runtime, signer, Decimal::from("1000")).await??;
+        staking::add_stake(&mut runtime, signer, Decimal::from("3000")).await??;
     }
     let mut groups = Vec::new();
     for (i, file) in fixture.agreements.iter().enumerate() {
@@ -525,7 +534,7 @@ async fn exhaustion_preserves_shared_and_distinct_survivors_across_account_flush
         &mut runtime,
         &core(),
         fixture.hosts[0].0,
-        sub_decimal(Decimal::from("1000"), Decimal::from("0.000000000000000001"))?,
+        sub_decimal(Decimal::from("3000"), Decimal::from("0.000000000000000001"))?,
     )
     .await??;
     at_height(&mut runtime, 2016).await?;
@@ -744,7 +753,12 @@ async fn exhausted_replicas_stop_earning_until_a_replacement_joins() -> Result<(
     let fixture = StorageFixture::new(&mut runtime, 1, &keys).await?;
     let file = &fixture.agreements[0];
     for (_, signer) in &fixture.hosts[..3] {
-        staking::add_stake(&mut runtime, signer, fixture.requirements[0]).await??;
+        staking::add_stake(
+            &mut runtime,
+            signer,
+            pending_floor(fixture.requirements[0])?,
+        )
+        .await??;
         api::join_agreement(&mut runtime, signer, file).await??;
     }
 
@@ -771,7 +785,12 @@ async fn exhausted_replicas_stop_earning_until_a_replacement_joins() -> Result<(
     assert_eq!(oracle.accrue(&mut runtime).await?, Decimal::default());
 
     let replacement = &fixture.hosts[3].1;
-    staking::add_stake(&mut runtime, replacement, fixture.requirements[0]).await??;
+    staking::add_stake(
+        &mut runtime,
+        replacement,
+        pending_floor(fixture.requirements[0])?,
+    )
+    .await??;
     assert!(
         !api::join_agreement(&mut runtime, replacement, file)
             .await??

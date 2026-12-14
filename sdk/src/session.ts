@@ -39,7 +39,7 @@ import type {
 } from "./provenance.js";
 import { canSignSchnorr, type Signing } from "./signing.js";
 import type { Identity } from "./identity.js";
-import type { ProtocolSnapshot } from "./protocol.js";
+import type { ProtocolSnapshot, ViewSnapshot } from "./protocol.js";
 import type { FundingSource } from "./funding.js";
 import { BlsKey, buildRegistrationProof } from "./bls.js";
 import type { Chain } from "./chains.js";
@@ -390,6 +390,17 @@ export class KontorSession {
    */
   view(contract: ContractAddress, wave: string): Promise<string> {
     return this.transport.view(contract, wave);
+  }
+
+  /** Read the WAVE result and its execution position from one snapshot. */
+  viewWithContext(
+    contract: ContractAddress,
+    wave: string,
+  ): Promise<ViewSnapshot> {
+    if (!this.transport.viewWithContext) {
+      throw new TransportError("Transport does not support contextual views");
+    }
+    return this.transport.viewWithContext(contract, wave);
   }
 
   /**

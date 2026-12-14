@@ -21,6 +21,10 @@ use crate::test_utils::{
 
 const OTHER_FILES: usize = 64;
 
+pub(crate) fn pending_floor(base: Decimal) -> Result<Decimal> {
+    Ok(mul_decimal(base, Decimal::from("28.307176798805121818"))?)
+}
+
 pub(crate) async fn at_height(runtime: &mut Runtime, height: u64) -> Result<()> {
     insert_block(
         &runtime.get_storage_conn(),
@@ -204,7 +208,7 @@ async fn proofs_are_inclusive_and_every_due_challenge_expires_at_the_deadline() 
         .agreement_id;
         fixture.agreements.push(id);
     }
-    fixture.join(&mut runtime, Decimal::from("1000")).await?;
+    fixture.join(&mut runtime, Decimal::from("3000")).await?;
     let (node, signer) = &fixture.hosts[0];
     let challenge = api::create_challenge_for_agreement(
         &mut runtime,
@@ -312,7 +316,7 @@ async fn proofs_are_inclusive_and_every_due_challenge_expires_at_the_deadline() 
             .unwrap()
             .stake,
         sub_decimal(
-            Decimal::from("1000"),
+            Decimal::from("3000"),
             mul_decimal(requirement, Decimal::from("30"))?
         )?
     );
@@ -335,7 +339,7 @@ impl StorageFixture {
                 runtime,
                 &core,
                 HolderRef::from(&signer),
-                Decimal::from("10000"),
+                Decimal::from("100000"),
             )
             .await??;
             hosts.push((id, signer));
@@ -371,18 +375,20 @@ impl StorageFixture {
         })
     }
 
-    pub(crate) async fn join(&self, runtime: &mut Runtime, first_bond: Decimal) -> Result<()> {
-        for (index, (_, signer)) in self.hosts.iter().enumerate() {
-            staking::add_stake(
-                runtime,
-                signer,
-                if index == 0 {
-                    first_bond
-                } else {
-                    Decimal::from("1000")
-                },
-            )
-            .await??;
+    pub(crate) async fn reduce_bond(&self, runtime: &mut Runtime, to: Decimal) -> Result<()> {
+        let node = self.hosts[0].0;
+        let stake = staking::get_stake(runtime, &node.to_string())
+            .await?
+            .unwrap()
+            .stake;
+        let core = Signer::Core(Box::new(Signer::Nobody));
+        staking::slash(runtime, &core, node, sub_decimal(stake, to)?).await??;
+        Ok(())
+    }
+
+    pub(crate) async fn join(&self, runtime: &mut Runtime, bond: Decimal) -> Result<()> {
+        for (_, signer) in &self.hosts {
+            staking::add_stake(runtime, signer, bond).await??;
             for id in &self.agreements {
                 api::join_agreement(runtime, signer, id).await??;
             }
@@ -416,8 +422,9 @@ async fn a_partial_slash_ejects_only_the_missed_file_and_preserves_a_new_challen
     let fixture = StorageFixture::new(&mut runtime, 2, &pubkeys).await?;
     let penalty = mul_decimal(fixture.requirements[0], Decimal::from("30"))?;
     let remainder = div_decimal(fixture.requirements[0], Decimal::from("2"))?;
+    fixture.join(&mut runtime, Decimal::from("1000")).await?;
     fixture
-        .join(&mut runtime, add_decimal(penalty, remainder)?)
+        .reduce_bond(&mut runtime, add_decimal(penalty, remainder)?)
         .await?;
     let core = Signer::Core(Box::new(Signer::Nobody));
     let (id, signer) = &fixture.hosts[0];
@@ -500,7 +507,12 @@ async fn a_partial_slash_ejects_only_the_missed_file_and_preserves_a_new_challen
         api::join_agreement(&mut runtime, signer, &fixture.agreements[0]).await?,
         Err(Error::Message("insufficient unreserved collateral".into()))
     );
-    staking::add_stake(&mut runtime, signer, sub_decimal(reserved, remainder)?).await??;
+    staking::add_stake(
+        &mut runtime,
+        signer,
+        sub_decimal(pending_floor(reserved)?, remainder)?,
+    )
+    .await??;
     api::join_agreement(&mut runtime, signer, &fixture.agreements[0]).await??;
     assert_eq!(
         api::get_node_reservation(&mut runtime, *id).await?,
@@ -524,7 +536,7 @@ async fn an_old_miss_can_exhaust_a_rejoined_host_and_release_a_departed_files_ho
     let keys: Vec<_> = (0..4).map(|_| random_x_only_pubkey()).collect();
     let fixture = StorageFixture::new(&mut runtime, 2, &keys).await?;
     let bond = add_decimal(fixture.requirements[0], fixture.requirements[1])?;
-    fixture.join(&mut runtime, bond).await?;
+    fixture.join(&mut runtime, Decimal::from("1000")).await?;
     let (node, signer) = &fixture.hosts[0];
     let [rejoined, departed] = fixture.agreements.as_slice() else {
         unreachable!()
@@ -534,6 +546,7 @@ async fn an_old_miss_can_exhaust_a_rejoined_host_and_release_a_departed_files_ho
     api::leave_agreement(&mut runtime, signer, rejoined).await??;
     api::join_agreement(&mut runtime, signer, rejoined).await??;
     api::leave_agreement(&mut runtime, signer, departed).await??;
+    fixture.reduce_bond(&mut runtime, bond).await?;
     assert_eq!(api::get_node_reservation(&mut runtime, *node).await?, bond);
     let core = Signer::Core(Box::new(Signer::Nobody));
     at_height(&mut runtime, 2016).await?;
@@ -561,7 +574,7 @@ async fn an_old_miss_can_exhaust_a_rejoined_host_and_release_a_departed_files_ho
         );
     }
     at_height(&mut runtime, 2017).await?;
-    staking::add_stake(&mut runtime, signer, bond).await??;
+    staking::add_stake(&mut runtime, signer, pending_floor(bond)?).await??;
     api::join_agreement(&mut runtime, signer, departed).await??;
     assert_eq!(api::expire_challenges(&mut runtime, &core, 2017).await?, 0);
     assert_eq!(
@@ -586,7 +599,7 @@ async fn exhaustion_removes_every_membership_and_writes_off_outstanding_obligati
     for requirement in &fixture.requirements {
         bond = add_decimal(bond, *requirement)?;
     }
-    fixture.join(&mut runtime, bond).await?;
+    fixture.join(&mut runtime, Decimal::from("3000")).await?;
     let mut challenges = Vec::new();
     let missed_files = 8;
     for file in 0..missed_files {
@@ -615,9 +628,11 @@ async fn exhaustion_removes_every_membership_and_writes_off_outstanding_obligati
         .await?
         .unwrap()
         .required_collateral;
-    staking::add_stake(&mut runtime, signer, required).await??;
     api::join_agreement(&mut runtime, signer, &pending).await??;
     api::join_agreement(&mut runtime, &fixture.hosts[2].1, &pending).await??;
+    fixture
+        .reduce_bond(&mut runtime, add_decimal(bond, required)?)
+        .await?;
     api::expire_challenges(&mut runtime, &core, 2016).await?;
     let before = token::total_supply(&mut runtime).await?;
     // The pending enrollment adds enough bond for four full penalties.
@@ -673,7 +688,7 @@ async fn exhaustion_removes_every_membership_and_writes_off_outstanding_obligati
     let replacement = StorageFixture::new(&mut runtime, 0, &[random_x_only_pubkey()]).await?;
     let replacement = &replacement.hosts[0].1;
     let replacement_bond = add_decimal(required, fixture.requirements[last_file])?;
-    staking::add_stake(&mut runtime, replacement, replacement_bond).await??;
+    staking::add_stake(&mut runtime, replacement, pending_floor(replacement_bond)?).await??;
     assert!(
         api::join_agreement(&mut runtime, replacement, &pending)
             .await??
@@ -713,7 +728,7 @@ async fn exhaustion_removes_every_membership_and_writes_off_outstanding_obligati
             .unwrap()
             .stake,
         sub_decimal(
-            Decimal::from("1000"),
+            Decimal::from("3000"),
             mul_decimal(fixture.requirements[last_file], Decimal::from("30"))?
         )?
     );

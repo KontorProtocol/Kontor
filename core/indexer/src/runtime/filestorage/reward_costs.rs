@@ -73,7 +73,7 @@ async fn reward_costs_across_membership_and_file_counts() -> Result<()> {
         let (mut runtime, _dir, _name) = test_runtime().await?;
         let keys: Vec<_> = (0..members).map(|_| random_x_only_pubkey()).collect();
         let fixture = StorageFixture::new(&mut runtime, files, &keys).await?;
-        let bond = Decimal::from("9000");
+        let bond = Decimal::from("40000");
         for (_, signer) in &fixture.hosts {
             staking::add_stake(&mut runtime, signer, bond).await??;
             for file in &fixture.agreements {
@@ -142,7 +142,7 @@ async fn conditional_challenge_index_costs() -> Result<()> {
         })
         .await?;
         measured(&mut runtime, "memberships", 3, files, async |rt| {
-            fixture.join(rt, Decimal::from("9000")).await
+            fixture.join(rt, Decimal::from("40000")).await
         })
         .await?;
         for cycle in 0..5 {
@@ -207,7 +207,7 @@ async fn penalty_lifecycle_costs() -> Result<()> {
             keys.push(pair.x_only_public_key().0.to_string());
         }
         let fixture = StorageFixture::new(&mut runtime, files, &keys).await?;
-        let bond = Decimal::from("9000");
+        let bond = Decimal::from("40000");
         fixture.join(&mut runtime, bond).await?;
         // Seal the registry in a prior block to isolate deadline work.
         api::record_block_root(&mut runtime, &core).await??;
@@ -216,16 +216,11 @@ async fn penalty_lifecycle_costs() -> Result<()> {
         for index in 0..misses {
             let (node, signer) = &fixture.hosts[if exhausted == 0 { 0 } else { index }];
             if exhausted != 0 {
-                let initial = if index == 0 {
-                    bond
-                } else {
-                    Decimal::from("1000")
-                };
                 staking::slash(
                     &mut runtime,
                     &core,
                     *node,
-                    sub_decimal(initial, Decimal::from("0.000000000000000001"))?,
+                    sub_decimal(bond, Decimal::from("0.000000000000000001"))?,
                 )
                 .await??;
             }

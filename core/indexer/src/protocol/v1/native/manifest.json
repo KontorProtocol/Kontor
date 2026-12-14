@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "definition": "legacy-p1-native-genesis",
-  "source_commit": "89f2c60f23e32af2f4b2bd35522ef7106f19459a",
+  "source_commit": "6659b892a29321bfc3fa721bd4d77d0bba4057a3",
   "contracts": [
     {
       "id": 1,
@@ -18,7 +18,7 @@
     {
       "id": 2,
       "name": "filestorage",
-      "sha256": "c41cd07dfb5f1adc32b5ea67edbb77b6f552bbb2eb41576030765356df06fe6a",
+      "sha256": "676ea30fc5335aad61b4294b2d242b4c1ae5ecf79bfbea49ac512a6fe0f52afb",
       "privileged": true,
       "deposit_exempt": false,
       "unrecorded_results": [],
@@ -27,7 +27,7 @@
     {
       "id": 3,
       "name": "staking",
-      "sha256": "7944c3d4f130fc290a8954a81ddcd049e7e3396a0e1a27fa1df2fbcdf7a22007",
+      "sha256": "703a70ee73a4a35aa5b3adf430d31e96707d0f458258410317b8c103e7660ba7",
       "privileged": true,
       "deposit_exempt": false,
       "unrecorded_results": [],
@@ -45,7 +45,7 @@
     {
       "id": 5,
       "name": "nft",
-      "sha256": "0e9add6653d96f9a8e13ebe0328ec62612b62dc4cc58b32845c2a0ab2afd2e42",
+      "sha256": "2253da625ffe290193d139ec26144d386eea375ed0c26b8903ccfcffcd8549ef",
       "privileged": true,
       "deposit_exempt": false,
       "unrecorded_results": [],
@@ -55,8 +55,8 @@
   "files": {
     "build.json": "381101290c0c1ca96b0feb6cda509290cb9e7ea685aa39e53a0e1feed04cbf3b",
     "toolchain.json": "5d67fd8467494beb1f27d8d016a64a33352a4ce78497e4ad96d8af6f9069a15d",
-    "provenance.json": "7fc1af12d5e73f196482e5b62c37aedb23c4c7975205d3a4f32aab74d1bfe733",
-    "provenance.bin": "7fbc10f1cfc3c0757d43d8d6f1d42ce3c4fb99e7265e8ae432d85d766450d3b4"
+    "provenance.json": "e5289fdc91225c6eff53faffbb127d513393f9782a69dfa16f0ac258d6e2ffd5",
+    "provenance.bin": "0d66ad5beb8ed560974fb98648960e4c90de96cb8e27676b80bfd0a9cd271186"
   },
   "core_signer_id": 1
 }

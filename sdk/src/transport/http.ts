@@ -62,7 +62,11 @@ import type {
   ViewResult,
 } from "../bindings.js";
 import { executionCoordinates } from "../confirmation.js";
-import type { ProtocolSnapshot, SimulationReport } from "../protocol.js";
+import type {
+  ProtocolSnapshot,
+  SimulationReport,
+  ViewSnapshot,
+} from "../protocol.js";
 import {
   type ProvenanceEntry,
   type ContractProvenance,
@@ -161,12 +165,45 @@ export class HttpTransport implements KontorTransport {
   }
 
   async view(contract: ContractAddress, wave: string): Promise<string> {
+    return (await this.readView(contract, wave)).value;
+  }
+
+  /** Require the position returned by the view itself. A second tip read can race a rollback. */
+  async viewWithContext(
+    contract: ContractAddress,
+    wave: string,
+  ): Promise<ViewSnapshot> {
+    const { value, context } = await this.readView(contract, wave);
+    if (
+      !context ||
+      context.simulation_height !== null ||
+      ![
+        context.protocol_id,
+        context.execution_definition,
+        context.lineage,
+        context.bitcoin_hash,
+        context.checkpoint_hash,
+        context.receipt_epoch,
+      ].every((field) => typeof field === "string" && field.length > 0) ||
+      ![
+        context.application_ordinal,
+        context.bitcoin_height,
+        context.checkpoint_height,
+        context.rollback_generation,
+      ].every((field) => typeof field === "string" && /^\d+$/.test(field))
+    ) {
+      throw new TransportError("Missing or incomplete contract view context");
+    }
+    return { value, context: context as ViewSnapshot["context"] };
+  }
+
+  private async readView(contract: ContractAddress, wave: string) {
     const body: ViewExpr = { expr: wave };
     const result = await this.postJson<ViewResult>(
       `/contracts/${contract.toWire()}`,
       body,
     );
-    if (result.type === "Ok") return result.value;
+    if (result.type === "Ok") return result;
     // The view function itself returned an error (revert, bad expr,
     // unknown contract) — a contract-level failure, not a transport one.
     throw new ContractError(`view call on '${contract}' failed`, {

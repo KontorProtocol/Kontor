@@ -307,8 +307,11 @@ async fn filestorage_admission_checks_bond(runtime: &mut Runtime) -> Result<()> 
         .await?
         .unwrap()
         .required_collateral;
-    token::mint(runtime, &signer, required).await??;
-    staking::add_stake(runtime, &signer, required).await??;
+    let bond = filestorage::quote_join(runtime, signer.signer_id().unwrap(), a)
+        .await??
+        .admission_floor;
+    token::mint(runtime, &signer, bond).await??;
+    staking::add_stake(runtime, &signer, bond).await??;
     assert!(staking::get_validator(runtime, &signer).await?.is_none());
     let joined = filestorage::join_agreement(runtime, &signer, a).await??;
     join_n_distinct(runtime, b, 2).await?;
@@ -362,7 +365,7 @@ async fn filestorage_admission_checks_bond(runtime: &mut Runtime) -> Result<()> 
     assert!(has_node(&nodes, joined.node_id, false));
     assert_eq!(
         staking::get_stake(runtime, &signer).await?.unwrap().stake,
-        required
+        bond
     );
     Ok(())
 }

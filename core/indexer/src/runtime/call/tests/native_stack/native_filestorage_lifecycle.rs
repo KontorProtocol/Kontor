@@ -158,12 +158,10 @@ pub(super) async fn run(configuration: &str, process_role: &str) -> Result<JsonV
         for requirement in &fixture.requirements {
             collateral = add_decimal(collateral, *requirement)?;
         }
-        let first_bond = if sample == "exhaustion" {
-            collateral
-        } else {
-            Decimal::from("9000")
-        };
-        fixture.join(&mut runtime, first_bond).await?;
+        fixture.join(&mut runtime, Decimal::from("9000")).await?;
+        if sample == "exhaustion" {
+            fixture.reduce_bond(&mut runtime, collateral).await?;
+        }
         let challenge_count = if sample == "exhaustion" {
             8
         } else {

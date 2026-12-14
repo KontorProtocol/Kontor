@@ -46,7 +46,11 @@ import type { ContractError } from "./errors.js";
 import type { ContractProvenance, ProvenanceEntry } from "./provenance.js";
 import type { ExtraOutput } from "./outputs.js";
 import type { ExecutionCoordinates } from "./confirmation.js";
-import type { ProtocolSnapshot, SimulationReport } from "./protocol.js";
+import type {
+  ProtocolSnapshot,
+  SimulationReport,
+  ViewSnapshot,
+} from "./protocol.js";
 import type {
   ComposeOutputs,
   FootprintResponse,
@@ -133,6 +137,10 @@ export interface KontorTransport {
    * Not bundled, not signed, not broadcast — just an RPC.
    */
   view(contract: ContractAddress, wave: string): Promise<string>;
+  viewWithContext?(
+    contract: ContractAddress,
+    wave: string,
+  ): Promise<ViewSnapshot>;
 
   /**
    * Look up a signer by `identifier` — numeric `signer_id`, 64-char

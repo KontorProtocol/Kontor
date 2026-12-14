@@ -1,7 +1,8 @@
 use anyhow::{Context, Result, ensure};
+pub use indexer_types::ExecutionContextInfo;
 use indexer_types::OpWithResult;
 use libsql::Connection;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use ts_rs::TS;
 
 #[cfg(kontor_managed)]
@@ -14,22 +15,6 @@ use crate::protocol::coordinator::manifest::ProtocolManifest;
 use crate::protocol::coordinator::registry::{self, UnavailableProtocol};
 #[cfg(all(kontor_managed, feature = "protocol-qualification"))]
 use crate::protocol::coordinator::successor;
-
-/// Local execution provenance, not a certified state root or inclusion promise.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct ExecutionContextInfo {
-    pub protocol_id: Option<String>,
-    pub execution_definition: String,
-    pub application_ordinal: Option<String>,
-    pub lineage: Option<String>,
-    pub bitcoin_height: Option<String>,
-    pub bitcoin_hash: Option<String>,
-    pub checkpoint_height: Option<String>,
-    pub checkpoint_hash: Option<String>,
-    pub receipt_epoch: String,
-    pub rollback_generation: String,
-    pub simulation_height: Option<String>,
-}
 
 #[derive(Debug, Serialize, TS)]
 pub struct SimulationReport {

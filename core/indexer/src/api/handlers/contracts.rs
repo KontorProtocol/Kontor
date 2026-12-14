@@ -43,7 +43,10 @@ pub async fn post_contract(
                     .await
                     .map_err(HostFailure::from)?;
             Ok(match outcome {
-                Ok(value) => ViewResult::Ok { value },
+                Ok(value) => ViewResult::Ok {
+                    value,
+                    context: Box::new(selection.diagnostics(executor.execution_definition?)?),
+                },
                 Err((_, message)) => ViewResult::Err { message },
             })
         },
