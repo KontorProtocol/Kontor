@@ -34,7 +34,7 @@ file would raise the floor to 283.07176798805121818 KOR and is rejected.
 ## Reading a quote
 
 ```ts
-const { value, context } = await transport.viewWithContext(
+const { value, context } = await session.viewWithContext(
   new ContractAddress("filestorage", 0n, 0n),
   'quote-join(7, "file-a")',
 );

@@ -1,5 +1,11 @@
 import { expect, inject, test } from "vitest";
-import { Decimal, KontorSession, LocalKey, inMemoryFunding } from "@kontor/sdk";
+import {
+  ContractAddress,
+  Decimal,
+  KontorSession,
+  LocalKey,
+  inMemoryFunding,
+} from "@kontor/sdk";
 import { connectRegtest } from "@kontor/sdk/regtest";
 import { Contract as Token } from "./__generated__/token.js";
 import "./regtest-context.js";
@@ -21,6 +27,21 @@ test("protocol discovery, view and contextual simulation use the running node", 
     const snapshot = await session.getProtocol();
     expect(snapshot.canonical?.protocol.installed).toBe(true);
     expect(snapshot.canonical?.protocol.protocol_number).toBe("1");
+    const storage = new ContractAddress("filestorage", 0n, 0n);
+    const bytes = JSON.stringify(Array(32).fill(1));
+    const quote = await session.viewWithContext(
+      storage,
+      `quote-create-and-join(7, {file-id: "quote", object-id: "sample", nonce: ${bytes}, root: ${bytes}, padded-len: 16, original-size: 100, filename: "file.txt"})`,
+    );
+    expect(quote.context.protocol_id).toBe(
+      snapshot.canonical?.protocol.protocol_id,
+    );
+    expect(quote.context.execution_definition).toBe(
+      snapshot.canonical?.protocol.execution_definition,
+    );
+    expect(quote.context.simulation_height).toBeNull();
+    expect(quote.value).toContain(`height: ${quote.context.bitcoin_height},`);
+    expect(quote.value).toContain("admission-floor:");
     const token = session.bind(Token, "token@0.0");
     const before = await token.balance(recipient);
     const preview = await token
