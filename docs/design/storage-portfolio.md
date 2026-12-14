@@ -20,7 +20,8 @@ they observed. A pending file expires at the start of `expires-at`.
 
 The quote uses the current active count for admission. If `retained` is true,
 the base is already included. `available-stake` is zero during a full withdrawal
-request. `allowed` reports whether the host can afford the join now.
+request. `allowed` covers bond eligibility only. Check the liquid balance
+separately for creation fees, gas and deposits.
 `would-activate` describes the effect of a successful join, even when funding
 falls short. `ongoing-floor` includes any discount the join would earn.
 Execution checks the actual signer and recomputes all terms.
@@ -30,6 +31,32 @@ KOR to join a second file with base 1. Activation lowers the ongoing floor to
 249.044681746678962353 KOR. If a penalty leaves 250 KOR, the host can leave
 the larger file if replication allows and there is no hold. Leaving the smaller
 file would raise the floor to 283.07176798805121818 KOR and is rejected.
+
+## Creation and departure fees
+
+Use `quote-create(descriptor)` to see the ledger slot, expiry height, weight,
+base and creation burn. The development rate is 0.3% of the frozen base.
+A 10 KOR base costs 0.03 KOR to create. The rate still needs production
+calibration. Creating an agreement through NFT minting incurs this fee once.
+
+Use `quote-leave(node-id, agreement-id)` for a current member. The quote
+projects the replica counts before and after removal, any retained hold,
+the resulting portfolio floor and current bond. A `blocked` reason of
+`pending`, `replication` or `collateral` prevents departure. Blocked quotes
+report zero burn. A missing agreement or membership returns an error.
+
+A voluntary departure from an active agreement burns
+`base × minimum² / eligible-before²`. With a minimum of three and four
+replicas, leaving a 10 KOR file costs 5.625 KOR. Both fees round once to
+the nearest atom, rounding ties up. Leaving an expired pending agreement,
+forced removal and bond exhaustion incur no departure fee.
+
+The operation signer pays from liquid KOR, including when another contract
+forwards that signer. A sponsor covers gas and deposits. Quotes cannot
+guarantee that the signer will have enough spendable KOR after the gas hold.
+A failed operation rolls back its burn and all nested writes. Execution gas
+still applies. A failed join in a separate operation of the same Bitcoin
+transaction leaves a successful creation and its fee intact.
 
 ## Reading a quote
 

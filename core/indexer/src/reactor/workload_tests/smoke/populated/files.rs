@@ -12,9 +12,13 @@ use super::super::accounting::lifecycle_value;
 use crate::database::types::{
     bytes_to_field_element, field_element_to_bytes, validate_padded_len, validate_root,
 };
+use crate::reg_tester::random_x_only_pubkey;
+use crate::runtime::filestorage::fee_tests::creation_burn;
 use crate::runtime::filestorage::{address, api};
 use crate::runtime::numerics::{add_decimal, div_decimal, log10_decimal, mul_decimal};
+use crate::runtime::token::api as token;
 use crate::runtime::wit::Signer;
+use crate::runtime::wit::kontor::built_in::context::HolderRef;
 use crate::runtime::{Decimal, RawFileDescriptor, Runtime};
 use crate::test_utils::test_runtime;
 
@@ -261,6 +265,10 @@ impl FileWorkload {
             .collect()
     }
 
+    pub(super) fn burn(&self, index: usize) -> Decimal {
+        creation_burn(self.agreements[self.step_start + index].collateral)
+    }
+
     pub(super) fn call(&self, round: usize) -> String {
         api::wave::create_agreement_call_expr(
             self.agreements[self.step_start + round].descriptor.clone(),
@@ -432,6 +440,18 @@ async fn workload_sequence_files_preserve_inactive_ledger() -> Result<()> {
     Population::prepare(&mut runtime, 2, 3, [81; 32]).await?;
     let mut workload = FileWorkload::prepare(&mut runtime, 5).await?;
     let core = Signer::Core(Box::new(Signer::Nobody));
+    let publisher = Signer::Id(
+        runtime
+            .get_or_create_identity(&random_x_only_pubkey())
+            .await?,
+    );
+    token::issue_to(
+        &mut runtime,
+        &core,
+        HolderRef::from(&publisher),
+        Decimal::from("100"),
+    )
+    .await??;
     for step in 0..7 {
         runtime.set_context(1, None, None, None).await;
         ensure!(
@@ -446,7 +466,8 @@ async fn workload_sequence_files_preserve_inactive_ledger() -> Result<()> {
         for index in workload.step_start..workload.agreements.len() {
             let expected = &workload.agreements[index];
             let result =
-                api::create_agreement(&mut runtime, &core, expected.descriptor.clone()).await??;
+                api::create_agreement(&mut runtime, &publisher, expected.descriptor.clone())
+                    .await??;
             ensure!(result.agreement_id == expected.descriptor.file_id);
             workload
                 .check_pending(&mut runtime, index + 1 - workload.step_start)
@@ -471,7 +492,7 @@ async fn workload_sequence_files_preserve_inactive_ledger() -> Result<()> {
         ensure!(
             api::create_agreement(
                 &mut runtime,
-                &core,
+                &publisher,
                 workload.agreements[0].descriptor.clone()
             )
             .await?
