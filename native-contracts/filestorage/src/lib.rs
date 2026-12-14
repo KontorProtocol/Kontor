@@ -14,7 +14,10 @@ use alloc::collections::BTreeSet;
 use built_in_types::numbers_types::Integer;
 use stdlib::*;
 
+mod collateral;
 mod rewards;
+
+use collateral::{JoinTarget, collateral_floor, plan_exit, plan_join, prepare_create};
 
 import!(
     name = "staking",
@@ -337,65 +340,14 @@ impl Guest for Filestorage {
         ctx: &ProcContext,
         descriptor: RawFileDescriptor,
     ) -> Result<CreateAgreementResult, Error> {
-        // Validate inputs
-        if descriptor.file_id.is_empty() {
-            return Err(Error::Message("file_id cannot be empty".to_string()));
-        }
-        if descriptor.padded_len == 0 || !descriptor.padded_len.is_power_of_two() {
-            return Err(Error::Message(
-                "padded_len must be a positive power of 2".to_string(),
-            ));
-        }
-
         let model = ctx.model();
-
-        // Check for duplicate agreement
-        let agreement_id = descriptor.file_id.clone();
-        if model.agreements().get(&agreement_id).is_some() {
-            return Err(Error::Message(format!(
-                "agreement already exists for file_id: {}",
-                agreement_id
-            )));
-        }
-
-        // Assign this file's stable, append-only ledger slot from the monotonic
-        // counter. Read here but only bumped AFTER validation succeeds (below), so a
-        // rejected descriptor never burns a slot — slots must stay contiguous because
-        // the per-block frontier fold (`frontier_append`) asserts each new file's slot
-        // is exactly the next one; a gap would halt the block.
-        let ledger_index = model.next_ledger_index();
-
-        // Validate the descriptor's `root` field element + `padded_len` up front via a
-        // throwaway single-file aggregate — O(1). The per-block `record_block_root`
-        // recompute also validates, but it's a core op that can't surface errors to a
-        // user, so we reject a malformed descriptor here (never stored) before it ever
-        // reaches that hook.
-        //
-        // Validate at slot 0, NOT the real `ledger_index`: this call only checks the
-        // root is a canonical field element and padded_len is a power of two — both
-        // independent of WHERE the file sits. `aggregate_root` also enforces a sparsity
-        // guard (implied leaf_count must not exceed file_count by more than
-        // MAX_LEDGER_INDEX_SPARSITY_GAP=1024), which is meaningful for the full file set
-        // but nonsensical for one file in isolation: passing the absolute `ledger_index`
-        // made a lone file at slot ≥1025 look "maximally sparse" and rejected it — a
-        // hard ~1025-file registry cap (a leftover from the lexicographic→append-only
-        // slot switch, where a single file's position used to be rank 0). Slot 0 keeps
-        // the validation and drops the spurious cap; real placement still happens at the
-        // assigned `ledger_index` in the per-block fold, where contiguous slots never
-        // trip sparsity.
-        file_registry::aggregate_root(&[(descriptor.root.clone(), descriptor.padded_len, 0)])?;
-
-        let (storage_weight, required_collateral) = compute_collateral(
-            descriptor.padded_len,
-            ledger_index,
-            model.agreements().status(AgreementStatus::Active).len(),
-            model.total_storage_weight(),
-        )?;
-
         let created_height = ctx.block_height();
-        let expires_at = created_height
-            .checked_add(ACTIVATION_WINDOW_BLOCKS)
-            .ok_or_else(|| Error::Message("activation deadline exceeds height range".into()))?;
+        let file = prepare_create(&model, &descriptor, created_height)?;
+        let agreement_id = descriptor.file_id.clone();
+        let ledger_index = file.ledger_index;
+        let expires_at = file.expires_at;
+        let storage_weight = file.storage_weight;
+        let required_collateral = file.base;
 
         // Validation passed — claim the slot by advancing the append-only counter.
         model.set_next_ledger_index(ledger_index + 1);
@@ -461,93 +413,53 @@ impl Guest for Filestorage {
             .collect()
     }
 
+    fn quote_join(
+        ctx: &ViewContext,
+        node_id: u64,
+        agreement_id: String,
+    ) -> Result<JoinQuote, Error> {
+        Ok(plan_join(
+            &ctx.model(),
+            node_id,
+            JoinTarget::Existing(&agreement_id),
+            ctx.block_height(),
+        )?
+        .quote)
+    }
+
+    fn quote_create_and_join(
+        ctx: &ViewContext,
+        node_id: u64,
+        descriptor: RawFileDescriptor,
+    ) -> Result<JoinQuote, Error> {
+        Ok(plan_join(
+            &ctx.model(),
+            node_id,
+            JoinTarget::Prospective(&descriptor),
+            ctx.block_height(),
+        )?
+        .quote)
+    }
+
     fn join_agreement(
         ctx: &ProcContext,
         agreement_id: String,
     ) -> Result<JoinAgreementResult, Error> {
         let model = ctx.model();
-
-        // Membership is keyed on the joining signer's u64 signer_id, so one
-        // signer holds at most one slot per agreement (enforced by the dup-check
-        // below). This is a legitimacy guardrail — not a replication guarantee:
-        // replication is economic, and an operator behind multiple keys is
-        // undetectable by design. Keying on the signer also makes a failed
-        // challenge's `prover_id` resolve to a slashable stake.
         let node_id = require_signer_id(&ctx.signer())?;
-
-        // Validate agreement exists
-        let agreement = model
-            .agreements()
-            .get(&agreement_id)
-            .ok_or(Error::Message(format!(
-                "agreement not found: {}",
-                agreement_id
-            )))?;
-        let status = agreement
-            .status()
-            .load()
-            .at_height(agreement.expires_at(), ctx.block_height());
-        if status == AgreementStatus::Expired {
-            return Err(Error::Message("agreement activation window expired".into()));
+        let plan = plan_join(
+            &model,
+            node_id,
+            JoinTarget::Existing(&agreement_id),
+            ctx.block_height(),
+        )?;
+        if let Some(reason) = plan.rejection {
+            return Err(Error::Message(reason.into()));
         }
-        // Membership is a single flat entry keyed by `(agreement_id, node_id)` — a
-        // missing entry just means "never joined".
         let membership_key = (agreement_id.clone(), node_id);
-
-        // Check if node is already active in agreement
-        let previous = model.memberships().get(&membership_key);
-        if previous
-            .as_ref()
-            .is_some_and(|membership| membership.active())
-        {
-            return Err(Error::Message(format!(
-                "node {} already in agreement {}",
-                node_id, agreement_id
-            )));
-        }
-
-        let holder: Holder = (&ctx.signer()).into();
-        let bond = staking::get_stake(&holder.to_string())
-            .ok_or(Error::Message("no bonded stake".to_string()))?;
-        if bond.stake <= 0u64.try_into()? {
-            return Err(Error::Message("no bonded stake".to_string()));
-        }
-        if bond.withdrawal_height.is_some() {
-            return Err(Error::Message("withdrawal already requested".to_string()));
-        }
-
-        let required = agreement.required_collateral();
-        if required <= Decimal::default() {
-            return Err(Error::Message(
-                "agreement has no collateral requirement".to_string(),
-            ));
-        }
-        let reserved = model.reservations().get(&node_id).unwrap_or_default();
-        let retained = previous.as_ref().is_some_and(|m| m.collateral_reserved());
-        let generation = previous
-            .map_or(0, |m| m.generation())
-            .checked_add(1)
-            .ok_or_else(|| Error::Message("membership generation exhausted".into()))?;
-        let next_reserved = if retained {
-            reserved
-        } else {
-            reserved.add(required)?
-        };
-        if next_reserved > bond.stake {
-            return Err(Error::Message(
-                "insufficient unreserved collateral".to_string(),
-            ));
-        }
-        let activated = status == AgreementStatus::Pending
-            && replica_count(&model, &agreement_id) >= model.min_nodes().saturating_sub(1);
-        let next_weight = if activated {
-            model
-                .total_storage_weight()
-                .add(agreement.storage_weight())?
-        } else {
-            model.total_storage_weight()
-        };
-        model.reservations().set(&node_id, next_reserved);
+        let generation = plan.generation;
+        let activated = plan.quote.would_activate;
+        model.reservations().set(&node_id, plan.reserved);
 
         // Add (or reactivate) the node — `set` lands it in the `(agreement, true)`
         // bucket and bumps that bucket's framework-maintained count. No nested
@@ -564,10 +476,14 @@ impl Guest for Filestorage {
         );
 
         if activated {
+            let agreement = model
+                .agreements()
+                .get(&agreement_id)
+                .expect("validated agreement");
             // In-place set: the status index is maintained automatically
             // because `agreements().get()` binds the value model to the index.
             agreement.set_status(AgreementStatus::Active);
-            model.set_total_storage_weight(next_weight);
+            model.set_total_storage_weight(plan.total_weight);
             // Append to the dense active array (activation is one-way, so this is the
             // only place it grows). Gives generate_challenges O(1) ordinal access.
             model.active_ids().push_back(agreement_id.clone());
@@ -580,7 +496,7 @@ impl Guest for Filestorage {
             {
                 start_service(&model, member)?;
             }
-        } else if status == AgreementStatus::Active {
+        } else if plan.serving {
             start_service(&model, node_id)?;
         }
 
@@ -627,25 +543,22 @@ impl Guest for Filestorage {
             )));
         }
 
-        match agreement
+        let status = agreement
             .status()
             .load()
-            .at_height(agreement.expires_at(), ctx.block_height())
-        {
-            AgreementStatus::Pending => {
-                return Err(Error::Message(
-                    "pending agreement holds membership until expiry".into(),
-                ));
-            }
-            AgreementStatus::Active
-                if replica_count(&model, &agreement_id) <= model.min_nodes() =>
-            {
-                return Err(Error::Message(
-                    "departure would violate minimum replication".into(),
-                ));
-            }
-            AgreementStatus::Active => stop_service(&model, node_id)?,
-            AgreementStatus::Expired => {}
+            .at_height(agreement.expires_at(), ctx.block_height());
+        if status == AgreementStatus::Active {
+            plan_exit(
+                &model,
+                &agreement_id,
+                node_id,
+                agreement.required_collateral(),
+            )?;
+            stop_service(&model, node_id)?;
+        } else if status == AgreementStatus::Pending {
+            return Err(Error::Message(
+                "pending agreement holds membership until expiry".into(),
+            ));
         }
 
         // Mark node as inactive in place (kept as a row; the framework moves it to
@@ -1459,17 +1372,6 @@ fn compute_collateral(
     Ok((weight, required))
 }
 
-fn collateral_floor(base: Decimal, active_files: u64) -> Result<Decimal, Error> {
-    if base == Decimal::default() {
-        return Ok(base);
-    }
-    // Quantize the multiplier before applying it once to the distinct base sum.
-    let count: Decimal = active_files.max(1).try_into()?;
-    let log = count.add(2u64.try_into()?)?.log10()?.mul(LN_10.into())?;
-    let premium: Decimal = PORTFOLIO_PREMIUM.try_into()?;
-    base.mul(premium.div(log)?.add(1u64.try_into()?)?)
-}
-
 fn start_service(
     model: &ProtocolStateWriteModel<context::ProcStorage>,
     node_id: u64,
@@ -1502,7 +1404,7 @@ fn stop_service(
     Ok(())
 }
 
-fn replica_count(model: &ProtocolStateWriteModel<context::ProcStorage>, agreement_id: &str) -> u64 {
+fn replica_count(model: &ProtocolStateModel<context::ViewStorage>, agreement_id: &str) -> u64 {
     model
         .memberships()
         .by_agreement_active(agreement_id.to_string(), true)
@@ -1558,6 +1460,28 @@ fn exhaust_bond(
     Ok(())
 }
 
+fn has_hold(
+    model: &ProtocolStateModel<context::ViewStorage>,
+    agreement_id: &str,
+    node_id: u64,
+) -> bool {
+    // Expired challenges still carry an unsettled penalty. A rejoin reuses this
+    // hold, and another departure cannot release it or count it a second time.
+    [
+        ChallengeStatus::Active,
+        ChallengeStatus::Expired,
+        ChallengeStatus::Failed,
+        ChallengeStatus::Invalid,
+    ]
+    .into_iter()
+    .any(|status| {
+        !model
+            .challenges()
+            .by_membership_status(agreement_id.to_string(), node_id, status)
+            .is_empty()
+    })
+}
+
 fn release_unused_reservation(
     model: &ProtocolStateWriteModel<context::ProcStorage>,
     agreement_id: &str,
@@ -1572,21 +1496,7 @@ fn release_unused_reservation(
     if membership.active() || !membership.collateral_reserved() {
         return Ok(());
     }
-    // Expired challenges still carry an unsettled penalty. A rejoin reuses this
-    // hold, and another departure cannot release it or count it a second time.
-    if [
-        ChallengeStatus::Active,
-        ChallengeStatus::Expired,
-        ChallengeStatus::Failed,
-        ChallengeStatus::Invalid,
-    ]
-    .into_iter()
-    .any(|status| {
-        !model
-            .challenges()
-            .by_membership_status(agreement_id.to_string(), node_id, status)
-            .is_empty()
-    }) {
+    if has_hold(model, agreement_id, node_id) {
         return Ok(());
     }
     let amount = model

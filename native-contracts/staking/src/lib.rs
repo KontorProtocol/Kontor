@@ -449,6 +449,25 @@ impl Guest for Staking {
         Ok(make_stake_info(&entry))
     }
 
+    fn cancel_unstake(ctx: &ProcContext) -> Result<UnstakeCancellation, Error> {
+        let holder: Holder = (&ctx.signer()).into();
+        let entry = ctx
+            .model()
+            .accounts()
+            .get(&holder)
+            .ok_or_else(|| Error::Message("no bonded stake".into()))?;
+        let matures_at = entry
+            .withdrawal_height()
+            .ok_or_else(|| Error::Message("withdrawal not requested".into()))?;
+        // Even a mature withdrawal can be blocked by a hold. Let the signer
+        // resume bonding without transferring funds or touching the hold.
+        entry.set_withdrawal_height(None);
+        Ok(UnstakeCancellation {
+            matures_at,
+            bonded: entry.stake(),
+        })
+    }
+
     fn withdraw_stake(ctx: &ProcContext) -> Result<StakeInfo, Error> {
         let holder: Holder = (&ctx.signer()).into();
         let entry = ctx

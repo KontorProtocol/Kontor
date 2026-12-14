@@ -39,6 +39,11 @@ world root {
     withdrawal-height: option<u64>,
   }
 
+  record unstake-cancellation {
+    matures-at: u64,
+    bonded: decimal,
+  }
+
   record slash-result {
     burned: decimal,
     remaining: decimal,
@@ -58,6 +63,7 @@ world root {
   // Collateral can be bonded without registering a validator or supplying a consensus key.
   export add-stake: func(ctx: borrow<proc-context>, amount: decimal) -> result<stake-info, error>;
   export begin-unstake: func(ctx: borrow<proc-context>) -> result<stake-info, error>;
+  export cancel-unstake: func(ctx: borrow<proc-context>) -> result<unstake-cancellation, error>;
   export withdraw-stake: func(ctx: borrow<proc-context>) -> result<stake-info, error>;
   export get-stake: func(ctx: borrow<view-context>, holder: string) -> option<stake-info>;
 

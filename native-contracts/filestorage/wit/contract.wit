@@ -22,6 +22,22 @@ world root {
     storage-collateral-required: decimal,
   }
 
+  record join-quote {
+    height: u64,
+    ledger-index: u64,
+    expires-at: u64,
+    base: decimal,
+    retained: bool,
+    admission-floor: decimal,
+    ongoing-floor: decimal,
+    available-stake: decimal,
+    allowed: bool,
+    would-activate: bool,
+  }
+
+  export quote-join: func(ctx: borrow<view-context>, node-id: u64, agreement-id: string) -> result<join-quote, error>;
+  export quote-create-and-join: func(ctx: borrow<view-context>, node-id: u64, descriptor: raw-file-descriptor) -> result<join-quote, error>;
+
   record node-info {
     node-id: u64,
     active: bool,
@@ -143,7 +159,6 @@ world root {
   ) -> bool;
 
   // The base includes pending and challenge-only holds. Only active service earns a discount.
-  // Informational during calibration. Join admission still checks the reserved base.
   export get-host-portfolio: func(
     ctx: borrow<view-context>,
     node-id: u64
