@@ -60,6 +60,7 @@ try {
     join(consumer, "index.ts"),
     `
 import type { KontorSession, TransactionInfo, ResultInfo, InspectedOp, ChainEvent } from "@kontor/sdk";
+import { Filestorage, Staking, Nft, storagePaddedLength } from "@kontor/sdk/storage";
 import { kontor } from "@kontor/sdk/vite";
 import { startRegtest } from "@kontor/sdk/regtest";
 import { connect } from "@kontor/sdk/wallets/sats-connect";
@@ -67,6 +68,12 @@ const plugin = kontor({ input: "contracts/*.wit", outDir: "generated" });
 const regtest = startRegtest;
 const wallet = connect;
 declare const session: KontorSession;
+const storage = session.bind(Filestorage.Contract, "filestorage@0.0");
+const staking = session.bind(Staking.Contract, "staking@0.0");
+const nft = session.bind(Nft.Contract, "nft@0.0");
+const portfolio: Filestorage.Portfolio = await storage.getHostPortfolio(7n);
+const status: Staking.WithdrawalStatus = await staking.getWithdrawalStatus("7");
+const leaves: bigint = storagePaddedLength(1024n);
 const transaction: TransactionInfo | null = await session.transaction("txid");
 if (transaction) {
   const position: number | null = transaction.confirmed_bitcoin_tx_index;

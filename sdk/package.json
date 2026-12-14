@@ -23,6 +23,10 @@
       "react-native": "./dist/index.native.js",
       "import": "./dist/index.js"
     },
+    "./storage": {
+      "types": "./dist/storage/index.d.ts",
+      "import": "./dist/storage/index.js"
+    },
     "./vite": {
       "types": "./dist/vite.d.ts",
       "import": "./dist/vite.js"
@@ -53,7 +57,7 @@
   },
   "scripts": {
     "build:rs": "../tools/kontor build sdk",
-    "build:ts": "vite build",
+    "build:ts": "vite build && node scripts/build-storage.mjs && tsc -p storage",
     "build:native": "KONTOR_TARGET=native vite build",
     "build": "npm run build:ts && npm run build:native",
     "prepublishOnly": "npm run build",

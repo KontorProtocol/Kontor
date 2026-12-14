@@ -8,13 +8,11 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 export function generateNativeBindings(): void {
   const dir = path.join(here, "test", "__generated__");
   mkdirSync(dir, { recursive: true });
-  for (const name of ["token", "staking"]) {
-    const wit = readFileSync(
-      path.join(here, "..", "native-contracts", name, "wit", "contract.wit"),
-      "utf8",
-    );
-    writeFileSync(path.join(dir, `${name}.ts`), generate(wit));
-  }
+  const wit = readFileSync(
+    path.join(here, "..", "native-contracts", "token", "wit", "contract.wit"),
+    "utf8",
+  );
+  writeFileSync(path.join(dir, "token.ts"), generate(wit));
 }
 
 /**

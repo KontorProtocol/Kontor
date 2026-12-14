@@ -304,3 +304,10 @@ Revisit it when JCO selects a fixed version, then regenerate the component and
 validate its bindings. Do not apply npm's suggested JCO downgrade or a forced
 override without checking generator compatibility. Production-only and full
 development audits must be reported separately.
+
+## Native storage contracts
+
+Import `Filestorage`, `Staking`, `Nft` and `storagePaddedLength` from
+`@kontor/sdk/storage`. The build generates the typed contract bindings from
+the repository's native WIT. See the [V1 storage client guide](../docs/design/storage-admission.md)
+for file limits, quote examples, proof vectors and withdrawal history.
