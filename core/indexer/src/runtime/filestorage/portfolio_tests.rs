@@ -442,7 +442,11 @@ async fn a_pending_hold_can_expire_before_another_file_activates() -> Result<()>
         staking::add_stake(&mut runtime, signer, Decimal::from("1000")).await??;
     }
     api::join_agreement(&mut runtime, host, &fixture.agreements[0]).await??;
-    at_height(&mut runtime, 1).await?;
+    let expires_at = api::get_agreement(&mut runtime, &fixture.agreements[0])
+        .await?
+        .unwrap()
+        .expires_at;
+    at_height(&mut runtime, 2).await?;
     let later = api::create_agreement(
         &mut runtime,
         host,
@@ -454,9 +458,10 @@ async fn a_pending_hold_can_expire_before_another_file_activates() -> Result<()>
     for (_, signer) in &fixture.hosts[1..] {
         api::join_agreement(&mut runtime, signer, &later).await??;
     }
-    at_height(&mut runtime, 288).await?;
+    at_height(&mut runtime, expires_at).await?;
     let quoted = api::quote_join(&mut runtime, *node, &later).await??;
     assert!(quoted.allowed && quoted.would_activate);
+    assert!(quoted.expires_at > expires_at);
     assert_eq!(
         quoted.admission_floor,
         pending_floor(add_decimal(fixture.requirements[0], quoted.base)?)?
