@@ -82,7 +82,7 @@ pub(crate) fn records_result(contract_id: u64, function: &str) -> bool {
 // This identity covers only the initial native set, not the Bitcoin network,
 // validator committee or sigma-min configuration.
 pub(crate) const NATIVE_GENESIS_ID: &str =
-    "ae3c08100c3b8082e2e014cf929afa517d6f33d695f6ac347d50bd5e6a5d500a";
+    "ba9d02d7b57a16a4c9413cb2eee4f6a069bfd87a241de59f2e7590e3eabdf552";
 pub(crate) const NATIVE_PROVENANCE: &[u8] = include_bytes!("native/provenance.bin");
 const MANIFEST: &[u8] = include_bytes!("native/manifest.json");
 const METADATA: &[(&str, &[u8])] = &[
