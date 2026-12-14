@@ -22,6 +22,37 @@ world root {
     storage-collateral-required: decimal,
   }
 
+  record create-quote {
+    height: u64,
+    ledger-index: u64,
+    expires-at: u64,
+    storage-weight: decimal,
+    base: decimal,
+    burn: decimal,
+  }
+
+  enum leave-blocker {
+    pending,
+    replication,
+    collateral,
+  }
+
+  // Counts and collateral project removal of this membership. A blocker
+  // prevents execution. Liquid funds, deposits and gas are checked on-chain.
+  record leave-quote {
+    height: u64,
+    eligible-before: u64,
+    eligible-after: u64,
+    retained: bool,
+    ongoing-floor: decimal,
+    stake: decimal,
+    burn: decimal,
+    blocked: option<leave-blocker>,
+  }
+
+  export quote-create: func(ctx: borrow<view-context>, descriptor: raw-file-descriptor) -> result<create-quote, error>;
+  export quote-leave: func(ctx: borrow<view-context>, node-id: u64, agreement-id: string) -> result<leave-quote, error>;
+
   record join-quote {
     height: u64,
     ledger-index: u64,
