@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "definition": "legacy-p1-native-genesis",
-  "source_commit": "5dd69354c01402d57732bdb6ebe165d26fbf9e55",
+  "source_commit": "6659b892a29321bfc3fa721bd4d77d0bba4057a3",
   "contracts": [
     {
       "id": 1,
@@ -45,7 +45,7 @@
     {
       "id": 5,
       "name": "nft",
-      "sha256": "1ea2c65c1f8a4b857f8e8119ffa833fbd1a2429dcf17aef801f4aef22526092e",
+      "sha256": "2253da625ffe290193d139ec26144d386eea375ed0c26b8903ccfcffcd8549ef",
       "privileged": true,
       "deposit_exempt": false,
       "unrecorded_results": [],
@@ -55,8 +55,8 @@
   "files": {
     "build.json": "381101290c0c1ca96b0feb6cda509290cb9e7ea685aa39e53a0e1feed04cbf3b",
     "toolchain.json": "5d67fd8467494beb1f27d8d016a64a33352a4ce78497e4ad96d8af6f9069a15d",
-    "provenance.json": "14850cffd33010b9f9af3964b3dd673c541457c7f362cb286e08f4b8008c4f77",
-    "provenance.bin": "c866f51f0451135f7ec797a3dc5ad20d8ffbd02610a5a91959459f2eca7ce4d7"
+    "provenance.json": "e5289fdc91225c6eff53faffbb127d513393f9782a69dfa16f0ac258d6e2ffd5",
+    "provenance.bin": "0d66ad5beb8ed560974fb98648960e4c90de96cb8e27676b80bfd0a9cd271186"
   },
   "core_signer_id": 1
 }
