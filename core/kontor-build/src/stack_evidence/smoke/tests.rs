@@ -32,7 +32,7 @@ fn fixture(directory: &Path, cell: &str, target: &str, binary: &str) -> Value {
         json!({"reason":"compiler-artifact", "target":{"name":"indexer", "kind":["lib"]},
             "profile":{"test":true,"debug_assertions":true}, "executable":binary}),
         json!({"reason":"compiler-artifact", "target":{"name":"wasmtime","kind":["lib"]},
-            "package_id":format!("git+https://github.com/wilfreddenton/wasmtime?rev={FORK_REVISION}#wasmtime@51.0.0-kontor.2"),
+            "package_id":format!("git+https://github.com/wilfreddenton/wasmtime?rev={FORK_REVISION}#wasmtime@51.0.2-kontor.2"),
             "features":features["qualification"]}),
         json!({"reason":"build-finished","success":true}),
     ];

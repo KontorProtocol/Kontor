@@ -1727,24 +1727,24 @@ dependencies = [
 
 [[package]]
 name = "cranelift-assembler-x64"
-version = "0.138.0"
-source = "git+https://github.com/wilfreddenton/wasmtime?rev=e758ad63ef0913c8e75bcdba16acbfa37a01eddd#e758ad63ef0913c8e75bcdba16acbfa37a01eddd"
+version = "0.138.2"
+source = "git+https://github.com/wilfreddenton/wasmtime?rev=7c633a16f5ef9a3576dfa60eff85629fad7507e1#7c633a16f5ef9a3576dfa60eff85629fad7507e1"
 dependencies = [
  "cranelift-assembler-x64-meta",
 ]
 
 [[package]]
 name = "cranelift-assembler-x64-meta"
-version = "0.138.0"
-source = "git+https://github.com/wilfreddenton/wasmtime?rev=e758ad63ef0913c8e75bcdba16acbfa37a01eddd#e758ad63ef0913c8e75bcdba16acbfa37a01eddd"
+version = "0.138.2"
+source = "git+https://github.com/wilfreddenton/wasmtime?rev=7c633a16f5ef9a3576dfa60eff85629fad7507e1#7c633a16f5ef9a3576dfa60eff85629fad7507e1"
 dependencies = [
  "cranelift-srcgen",
 ]
 
 [[package]]
 name = "cranelift-bforest"
-version = "0.138.0"
-source = "git+https://github.com/wilfreddenton/wasmtime?rev=e758ad63ef0913c8e75bcdba16acbfa37a01eddd#e758ad63ef0913c8e75bcdba16acbfa37a01eddd"
+version = "0.138.2"
+source = "git+https://github.com/wilfreddenton/wasmtime?rev=7c633a16f5ef9a3576dfa60eff85629fad7507e1#7c633a16f5ef9a3576dfa60eff85629fad7507e1"
 dependencies = [
  "cranelift-entity",
  "wasmtime-internal-core",
@@ -1752,8 +1752,8 @@ dependencies = [
 
 [[package]]
 name = "cranelift-bitset"
-version = "0.138.0"
-source = "git+https://github.com/wilfreddenton/wasmtime?rev=e758ad63ef0913c8e75bcdba16acbfa37a01eddd#e758ad63ef0913c8e75bcdba16acbfa37a01eddd"
+version = "0.138.2"
+source = "git+https://github.com/wilfreddenton/wasmtime?rev=7c633a16f5ef9a3576dfa60eff85629fad7507e1#7c633a16f5ef9a3576dfa60eff85629fad7507e1"
 dependencies = [
  "serde",
  "serde_derive",
@@ -1762,8 +1762,8 @@ dependencies = [
 
 [[package]]
 name = "cranelift-codegen"
-version = "0.138.0"
-source = "git+https://github.com/wilfreddenton/wasmtime?rev=e758ad63ef0913c8e75bcdba16acbfa37a01eddd#e758ad63ef0913c8e75bcdba16acbfa37a01eddd"
+version = "0.138.2"
+source = "git+https://github.com/wilfreddenton/wasmtime?rev=7c633a16f5ef9a3576dfa60eff85629fad7507e1#7c633a16f5ef9a3576dfa60eff85629fad7507e1"
 dependencies = [
  "bumpalo",
  "cranelift-assembler-x64",
@@ -1792,8 +1792,8 @@ dependencies = [
 
 [[package]]
 name = "cranelift-codegen-meta"
-version = "0.138.0"
-source = "git+https://github.com/wilfreddenton/wasmtime?rev=e758ad63ef0913c8e75bcdba16acbfa37a01eddd#e758ad63ef0913c8e75bcdba16acbfa37a01eddd"
+version = "0.138.2"
+source = "git+https://github.com/wilfreddenton/wasmtime?rev=7c633a16f5ef9a3576dfa60eff85629fad7507e1#7c633a16f5ef9a3576dfa60eff85629fad7507e1"
 dependencies = [
  "cranelift-assembler-x64-meta",
  "cranelift-codegen-shared",
@@ -1804,21 +1804,21 @@ dependencies = [
 
 [[package]]
 name = "cranelift-codegen-shared"
-version = "0.138.0"
-source = "git+https://github.com/wilfreddenton/wasmtime?rev=e758ad63ef0913c8e75bcdba16acbfa37a01eddd#e758ad63ef0913c8e75bcdba16acbfa37a01eddd"
+version = "0.138.2"
+source = "git+https://github.com/wilfreddenton/wasmtime?rev=7c633a16f5ef9a3576dfa60eff85629fad7507e1#7c633a16f5ef9a3576dfa60eff85629fad7507e1"
 
 [[package]]
 name = "cranelift-control"
-version = "0.138.0"
-source = "git+https://github.com/wilfreddenton/wasmtime?rev=e758ad63ef0913c8e75bcdba16acbfa37a01eddd#e758ad63ef0913c8e75bcdba16acbfa37a01eddd"
+version = "0.138.2"
+source = "git+https://github.com/wilfreddenton/wasmtime?rev=7c633a16f5ef9a3576dfa60eff85629fad7507e1#7c633a16f5ef9a3576dfa60eff85629fad7507e1"
 dependencies = [
  "arbitrary",
 ]
 
 [[package]]
 name = "cranelift-entity"
-version = "0.138.0"
-source = "git+https://github.com/wilfreddenton/wasmtime?rev=e758ad63ef0913c8e75bcdba16acbfa37a01eddd#e758ad63ef0913c8e75bcdba16acbfa37a01eddd"
+version = "0.138.2"
+source = "git+https://github.com/wilfreddenton/wasmtime?rev=7c633a16f5ef9a3576dfa60eff85629fad7507e1#7c633a16f5ef9a3576dfa60eff85629fad7507e1"
 dependencies = [
  "cranelift-bitset",
  "serde",
@@ -1828,8 +1828,8 @@ dependencies = [
 
 [[package]]
 name = "cranelift-frontend"
-version = "0.138.0"
-source = "git+https://github.com/wilfreddenton/wasmtime?rev=e758ad63ef0913c8e75bcdba16acbfa37a01eddd#e758ad63ef0913c8e75bcdba16acbfa37a01eddd"
+version = "0.138.2"
+source = "git+https://github.com/wilfreddenton/wasmtime?rev=7c633a16f5ef9a3576dfa60eff85629fad7507e1#7c633a16f5ef9a3576dfa60eff85629fad7507e1"
 dependencies = [
  "cranelift-codegen",
  "hashbrown 0.17.1",
@@ -1840,13 +1840,13 @@ dependencies = [
 
 [[package]]
 name = "cranelift-isle"
-version = "0.138.0"
-source = "git+https://github.com/wilfreddenton/wasmtime?rev=e758ad63ef0913c8e75bcdba16acbfa37a01eddd#e758ad63ef0913c8e75bcdba16acbfa37a01eddd"
+version = "0.138.2"
+source = "git+https://github.com/wilfreddenton/wasmtime?rev=7c633a16f5ef9a3576dfa60eff85629fad7507e1#7c633a16f5ef9a3576dfa60eff85629fad7507e1"
 
 [[package]]
 name = "cranelift-native"
-version = "0.138.0"
-source = "git+https://github.com/wilfreddenton/wasmtime?rev=e758ad63ef0913c8e75bcdba16acbfa37a01eddd#e758ad63ef0913c8e75bcdba16acbfa37a01eddd"
+version = "0.138.2"
+source = "git+https://github.com/wilfreddenton/wasmtime?rev=7c633a16f5ef9a3576dfa60eff85629fad7507e1#7c633a16f5ef9a3576dfa60eff85629fad7507e1"
 dependencies = [
  "cranelift-codegen",
  "libc",
@@ -1856,8 +1856,8 @@ dependencies = [
 
 [[package]]
 name = "cranelift-srcgen"
-version = "0.138.0"
-source = "git+https://github.com/wilfreddenton/wasmtime?rev=e758ad63ef0913c8e75bcdba16acbfa37a01eddd#e758ad63ef0913c8e75bcdba16acbfa37a01eddd"
+version = "0.138.2"
+source = "git+https://github.com/wilfreddenton/wasmtime?rev=7c633a16f5ef9a3576dfa60eff85629fad7507e1#7c633a16f5ef9a3576dfa60eff85629fad7507e1"
 
 [[package]]
 name = "crc32fast"
@@ -6088,8 +6088,8 @@ dependencies = [
 
 [[package]]
 name = "pulley-interpreter"
-version = "51.0.0-kontor.2"
-source = "git+https://github.com/wilfreddenton/wasmtime?rev=e758ad63ef0913c8e75bcdba16acbfa37a01eddd#e758ad63ef0913c8e75bcdba16acbfa37a01eddd"
+version = "51.0.2-kontor.2"
+source = "git+https://github.com/wilfreddenton/wasmtime?rev=7c633a16f5ef9a3576dfa60eff85629fad7507e1#7c633a16f5ef9a3576dfa60eff85629fad7507e1"
 dependencies = [
  "cranelift-bitset",
  "log",
@@ -6099,8 +6099,8 @@ dependencies = [
 
 [[package]]
 name = "pulley-macros"
-version = "51.0.0-kontor.2"
-source = "git+https://github.com/wilfreddenton/wasmtime?rev=e758ad63ef0913c8e75bcdba16acbfa37a01eddd#e758ad63ef0913c8e75bcdba16acbfa37a01eddd"
+version = "51.0.2-kontor.2"
+source = "git+https://github.com/wilfreddenton/wasmtime?rev=7c633a16f5ef9a3576dfa60eff85629fad7507e1#7c633a16f5ef9a3576dfa60eff85629fad7507e1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -8711,8 +8711,8 @@ dependencies = [
 
 [[package]]
 name = "wasmtime"
-version = "51.0.0-kontor.2"
-source = "git+https://github.com/wilfreddenton/wasmtime?rev=e758ad63ef0913c8e75bcdba16acbfa37a01eddd#e758ad63ef0913c8e75bcdba16acbfa37a01eddd"
+version = "51.0.2-kontor.2"
+source = "git+https://github.com/wilfreddenton/wasmtime?rev=7c633a16f5ef9a3576dfa60eff85629fad7507e1#7c633a16f5ef9a3576dfa60eff85629fad7507e1"
 dependencies = [
  "addr2line",
  "async-trait",
@@ -8755,8 +8755,8 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-environ"
-version = "51.0.0-kontor.2"
-source = "git+https://github.com/wilfreddenton/wasmtime?rev=e758ad63ef0913c8e75bcdba16acbfa37a01eddd#e758ad63ef0913c8e75bcdba16acbfa37a01eddd"
+version = "51.0.2-kontor.2"
+source = "git+https://github.com/wilfreddenton/wasmtime?rev=7c633a16f5ef9a3576dfa60eff85629fad7507e1#7c633a16f5ef9a3576dfa60eff85629fad7507e1"
 dependencies = [
  "anyhow",
  "cpp_demangle",
@@ -8784,8 +8784,8 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-component-macro"
-version = "51.0.0-kontor.2"
-source = "git+https://github.com/wilfreddenton/wasmtime?rev=e758ad63ef0913c8e75bcdba16acbfa37a01eddd#e758ad63ef0913c8e75bcdba16acbfa37a01eddd"
+version = "51.0.2-kontor.2"
+source = "git+https://github.com/wilfreddenton/wasmtime?rev=7c633a16f5ef9a3576dfa60eff85629fad7507e1#7c633a16f5ef9a3576dfa60eff85629fad7507e1"
 dependencies = [
  "anyhow",
  "proc-macro2",
@@ -8798,13 +8798,13 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-component-util"
-version = "51.0.0-kontor.2"
-source = "git+https://github.com/wilfreddenton/wasmtime?rev=e758ad63ef0913c8e75bcdba16acbfa37a01eddd#e758ad63ef0913c8e75bcdba16acbfa37a01eddd"
+version = "51.0.2-kontor.2"
+source = "git+https://github.com/wilfreddenton/wasmtime?rev=7c633a16f5ef9a3576dfa60eff85629fad7507e1#7c633a16f5ef9a3576dfa60eff85629fad7507e1"
 
 [[package]]
 name = "wasmtime-internal-core"
-version = "51.0.0-kontor.2"
-source = "git+https://github.com/wilfreddenton/wasmtime?rev=e758ad63ef0913c8e75bcdba16acbfa37a01eddd#e758ad63ef0913c8e75bcdba16acbfa37a01eddd"
+version = "51.0.2-kontor.2"
+source = "git+https://github.com/wilfreddenton/wasmtime?rev=7c633a16f5ef9a3576dfa60eff85629fad7507e1#7c633a16f5ef9a3576dfa60eff85629fad7507e1"
 dependencies = [
  "anyhow",
  "hashbrown 0.17.1",
@@ -8814,8 +8814,8 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-cranelift"
-version = "51.0.0-kontor.2"
-source = "git+https://github.com/wilfreddenton/wasmtime?rev=e758ad63ef0913c8e75bcdba16acbfa37a01eddd#e758ad63ef0913c8e75bcdba16acbfa37a01eddd"
+version = "51.0.2-kontor.2"
+source = "git+https://github.com/wilfreddenton/wasmtime?rev=7c633a16f5ef9a3576dfa60eff85629fad7507e1#7c633a16f5ef9a3576dfa60eff85629fad7507e1"
 dependencies = [
  "cranelift-codegen",
  "cranelift-control",
@@ -8839,8 +8839,8 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-fiber"
-version = "51.0.0-kontor.2"
-source = "git+https://github.com/wilfreddenton/wasmtime?rev=e758ad63ef0913c8e75bcdba16acbfa37a01eddd#e758ad63ef0913c8e75bcdba16acbfa37a01eddd"
+version = "51.0.2-kontor.2"
+source = "git+https://github.com/wilfreddenton/wasmtime?rev=7c633a16f5ef9a3576dfa60eff85629fad7507e1#7c633a16f5ef9a3576dfa60eff85629fad7507e1"
 dependencies = [
  "cc",
  "libc",
@@ -8852,8 +8852,8 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-jit-debug"
-version = "51.0.0-kontor.2"
-source = "git+https://github.com/wilfreddenton/wasmtime?rev=e758ad63ef0913c8e75bcdba16acbfa37a01eddd#e758ad63ef0913c8e75bcdba16acbfa37a01eddd"
+version = "51.0.2-kontor.2"
+source = "git+https://github.com/wilfreddenton/wasmtime?rev=7c633a16f5ef9a3576dfa60eff85629fad7507e1#7c633a16f5ef9a3576dfa60eff85629fad7507e1"
 dependencies = [
  "cc",
  "wasmtime-internal-versioned-export-macros",
@@ -8861,8 +8861,8 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-jit-icache-coherence"
-version = "51.0.0-kontor.2"
-source = "git+https://github.com/wilfreddenton/wasmtime?rev=e758ad63ef0913c8e75bcdba16acbfa37a01eddd#e758ad63ef0913c8e75bcdba16acbfa37a01eddd"
+version = "51.0.2-kontor.2"
+source = "git+https://github.com/wilfreddenton/wasmtime?rev=7c633a16f5ef9a3576dfa60eff85629fad7507e1#7c633a16f5ef9a3576dfa60eff85629fad7507e1"
 dependencies = [
  "libc",
  "wasmtime-internal-core",
@@ -8871,8 +8871,8 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-unwinder"
-version = "51.0.0-kontor.2"
-source = "git+https://github.com/wilfreddenton/wasmtime?rev=e758ad63ef0913c8e75bcdba16acbfa37a01eddd#e758ad63ef0913c8e75bcdba16acbfa37a01eddd"
+version = "51.0.2-kontor.2"
+source = "git+https://github.com/wilfreddenton/wasmtime?rev=7c633a16f5ef9a3576dfa60eff85629fad7507e1#7c633a16f5ef9a3576dfa60eff85629fad7507e1"
 dependencies = [
  "cranelift-codegen",
  "log",
@@ -8882,8 +8882,8 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-versioned-export-macros"
-version = "51.0.0-kontor.2"
-source = "git+https://github.com/wilfreddenton/wasmtime?rev=e758ad63ef0913c8e75bcdba16acbfa37a01eddd#e758ad63ef0913c8e75bcdba16acbfa37a01eddd"
+version = "51.0.2-kontor.2"
+source = "git+https://github.com/wilfreddenton/wasmtime?rev=7c633a16f5ef9a3576dfa60eff85629fad7507e1#7c633a16f5ef9a3576dfa60eff85629fad7507e1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -8892,8 +8892,8 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-wit-bindgen"
-version = "51.0.0-kontor.2"
-source = "git+https://github.com/wilfreddenton/wasmtime?rev=e758ad63ef0913c8e75bcdba16acbfa37a01eddd#e758ad63ef0913c8e75bcdba16acbfa37a01eddd"
+version = "51.0.2-kontor.2"
+source = "git+https://github.com/wilfreddenton/wasmtime?rev=7c633a16f5ef9a3576dfa60eff85629fad7507e1#7c633a16f5ef9a3576dfa60eff85629fad7507e1"
 dependencies = [
  "anyhow",
  "bitflags 2.13.2",

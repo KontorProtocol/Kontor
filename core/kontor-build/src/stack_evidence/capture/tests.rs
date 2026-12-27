@@ -37,7 +37,7 @@ fn setup() -> (TempDir, Environment) {
     let temp = tempdir().unwrap();
     let root = temp.path();
     fs::create_dir_all(root.join("core")).unwrap();
-    fs::write(root.join("core/Cargo.lock"),format!("version = 4\n[[package]]\nname = \"wasmtime\"\nversion = \"51.0.0-kontor.2\"\nsource = \"git+https://example.invalid/wasmtime#{FORK_REVISION}\"\n")).unwrap();
+    fs::write(root.join("core/Cargo.lock"),format!("version = 4\n[[package]]\nname = \"wasmtime\"\nversion = \"51.0.2-kontor.2\"\nsource = \"git+https://example.invalid/wasmtime#{FORK_REVISION}\"\n")).unwrap();
     fs::write(root.join(".gitignore"), "target/\n").unwrap();
     for args in [
         vec!["init", "-q"],
@@ -170,7 +170,7 @@ fn setup() -> (TempDir, Environment) {
     let binary = root.join("target/debug/deps/indexer-capture");
     let cargo = [
         json!({"reason":"compiler-artifact","target":{"name":"indexer","kind":["lib"]},"profile":{"test":true},"executable":binary}),
-        json!({"reason":"compiler-artifact","target":{"name":"wasmtime","kind":["lib"]},"package_id":format!("git+https://github.com/wilfreddenton/wasmtime?rev={FORK_REVISION}#wasmtime@51.0.0-kontor.2"),"features":expected_features("qualification")}),
+        json!({"reason":"compiler-artifact","target":{"name":"wasmtime","kind":["lib"]},"package_id":format!("git+https://github.com/wilfreddenton/wasmtime?rev={FORK_REVISION}#wasmtime@51.0.2-kontor.2"),"features":expected_features("qualification")}),
         json!({"reason":"build-finished","success":true}),
     ];
     fs::write(
