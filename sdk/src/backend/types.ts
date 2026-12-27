@@ -40,28 +40,14 @@ export type WitConstructor = new (text: string) => WitCodec;
 type Component = typeof import("../component/kontor-sdk.js");
 
 /**
- * Component value exports that are NOT part of the on-device runtime
- * contract. `validateWit` is dev-time-only (WIT validation on a build
- * machine); `witCodec` is subtracted here so it can be re-added below
- * narrowed to its runtime methods (dropping the codegen-only `Wit.parse`).
- * This is the ONLY hand-kept list — and it shrinks, not grows, as the world
- * evolves.
+ * Jco adds its own lifecycle helpers under `_util`. Native backends do not
+ * host a WebAssembly component. WIT validation and parsing run at build time.
+ * The codec is reintroduced below with just its on-device methods.
  */
-type DevOnly = "validateWit" | "witCodec";
+type ComponentOnly = "_util" | "validateWit" | "witCodec";
 
-/**
- * The on-device runtime surface every backend must satisfy — derived by
- * SUBTRACTION from the jco component (`Omit`), not a hand-kept allow-list.
- * `typeof import(...)` yields only the component's value exports (the BLS
- * suite, `Inst` (de)serialization, `numerics`, the codecs), so every new
- * runtime export the Rust world (`core/kontor-sdk/wit/root.wit`) gains
- * AUTOMATICALLY joins this contract. The payoff: the moment the component
- * grows a function, `const _conforms: KontorBackend = native` in
- * `backend.native.ts` stops compiling until `kontor-sdk-native` exposes it
- * too — you can't silently ship a native module that's missing something.
- * Only `DevOnly` (small, stable) is maintained by hand.
- */
-export type KontorBackend = Omit<Component, DevOnly> & {
+/** New runtime exports from the WIT world must also be implemented by native. */
+export type KontorBackend = Omit<Component, ComponentOnly> & {
   /** Per-WIT WAVE codec constructor (`new Wit(witText)`), runtime methods only. */
   witCodec: { Wit: WitConstructor };
 };
