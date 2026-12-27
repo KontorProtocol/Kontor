@@ -70,7 +70,7 @@
     "test:package": "node scripts/check-package.mjs"
   },
   "devDependencies": {
-    "@bytecodealliance/jco": "1.39.0",
+    "@bytecodealliance/jco": "1.44.0",
     "@types/node": "^24.19.2",
     "@typescript/typescript6": "^6.0.2",
     "@vitest/browser-playwright": "^5.1.1",

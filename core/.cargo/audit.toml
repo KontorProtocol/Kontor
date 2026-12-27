@@ -12,7 +12,7 @@
 #
 # NOTE: the entire libsql-transitive advisory cluster (rustls-webpki 0.102.8 ×4
 # and h2 0.3.27 ×1) was ELIMINATED — not ignored — by building libsql with
-# `default-features = false, features = ["core", "serde"]` (see core/Cargo.toml).
+# `default-features = false, features = ["core", "serde", "stream"]` (see core/Cargo.toml).
 # Kontor uses libsql in embedded/local mode only (`Builder::new_local`), so the
 # `remote`/`replication`/`sync`/`tls` default features — which dragged in
 # hyper 0.14 / tonic / hyper-rustls 0.25 / rustls 0.22 / rustls-webpki 0.102 and
@@ -69,7 +69,7 @@ ignore = [
     "RUSTSEC-2026-0491",
 
     # crypto-bigint 0.5.5 via libp2p-identity 0.2 -> p256 0.13 -> elliptic-curve 0.13.
-    # Malachite 0.8.2 still requires libp2p 0.56; the fixed crypto-bigint >=0.7.6
+    # The pinned Malachite fork requires libp2p 0.56. The fixed crypto-bigint >=0.7.6
     # is outside that dependency chain's compatible version range.
     # Kontor creates Ed25519 network and consensus identities (reactor/engine.rs),
     # but Malachite also compiles ECDSA support. This is an accepted pre-launch

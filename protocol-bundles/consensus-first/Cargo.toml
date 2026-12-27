@@ -14,22 +14,21 @@ path = "../consensus/lib.rs"
 default = []
 
 [dependencies]
-anyhow = { version = "=1.0.104", default-features = false }
+anyhow = { version = "=1.0.105", default-features = false }
 bitcoin = { version = "=0.32.102", default-features = false, features = ["std", "secp-recovery", "serde", "rand", "rand-std"] }
 bytes = { version = "=1.12.2" }
 hex = "=0.4.3"
 prost = { version = "=0.13.5" }
-serde = { version = "=1.0.229", default-features = false, features = ["alloc", "derive", "rc"] }
+serde = { version = "=1.0.230", default-features = false, features = ["alloc", "derive", "rc"] }
 sha2 = "=0.11.1"
 sha3 = { version = "=0.12.0" }
-thiserror = "=2.0.21"
+thiserror = "=2.0.24"
 tokio = { version = "=1.54.1", features = ["full"] }
-async-trait = { version = "=0.1.92" }
+async-trait = { version = "=0.1.95" }
 malachitebft-app-channel = { package = "arc-malachitebft-app-channel", git = "https://github.com/KontorProtocol/malachite", rev = "9733a8ccbacf0c6bdf16dbb0111cbd34a59aa7a4", version = "=0.9.0-kontor.1" }
 malachitebft-app = { package = "arc-malachitebft-app", git = "https://github.com/KontorProtocol/malachite", rev = "9733a8ccbacf0c6bdf16dbb0111cbd34a59aa7a4", version = "=0.9.0-kontor.1" }
 malachitebft-core-types = { package = "arc-malachitebft-core-types", git = "https://github.com/KontorProtocol/malachite", rev = "9733a8ccbacf0c6bdf16dbb0111cbd34a59aa7a4", version = "=0.9.0-kontor.1", features = ["serde"] }
 malachitebft-engine = { package = "arc-malachitebft-engine", git = "https://github.com/KontorProtocol/malachite", rev = "9733a8ccbacf0c6bdf16dbb0111cbd34a59aa7a4", version = "=0.9.0-kontor.1" }
-malachitebft-config = { package = "arc-malachitebft-config", git = "https://github.com/KontorProtocol/malachite", rev = "9733a8ccbacf0c6bdf16dbb0111cbd34a59aa7a4", version = "=0.9.0-kontor.1" }
 malachitebft-signing = { package = "arc-malachitebft-signing", git = "https://github.com/KontorProtocol/malachite", rev = "9733a8ccbacf0c6bdf16dbb0111cbd34a59aa7a4", version = "=0.9.0-kontor.1" }
 malachitebft-signing-ed25519 = { package = "arc-malachitebft-signing-ed25519", git = "https://github.com/KontorProtocol/malachite", rev = "9733a8ccbacf0c6bdf16dbb0111cbd34a59aa7a4", version = "=0.9.0-kontor.1", features = ["serde"] }
 malachitebft-codec = { package = "arc-malachitebft-codec", git = "https://github.com/KontorProtocol/malachite", rev = "9733a8ccbacf0c6bdf16dbb0111cbd34a59aa7a4", version = "=0.9.0-kontor.1" }

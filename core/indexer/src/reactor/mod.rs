@@ -46,7 +46,6 @@ mod storage_penalty_tests;
 mod transport;
 #[cfg(all(test, kontor_consensus_runtime))]
 mod transport_tests;
-pub mod types;
 #[cfg(test)]
 mod upgrade_control_tests;
 #[cfg(all(kontor_managed, feature = "protocol-qualification"))]

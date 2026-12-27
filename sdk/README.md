@@ -295,15 +295,12 @@ than treating that temporary unknown result as nonpublication.
 Builds and CI use the Node 24 release pinned in `tools/build.json`. This build
 pin does not impose a new runtime requirement on applications using the SDK.
 
-The development toolchain currently retains JCO 1.39.0 and its transitive
-`minimatch` 10.2.6 advisory
-[GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249).
-The reviewed JCO 1.42.0 release still selects the affected dependency. This is
-an unresolved build-tool advisory, not a patched dependency or an audit ignore.
-Revisit it when JCO selects a fixed version, then regenerate the component and
-validate its bindings. Do not apply npm's suggested JCO downgrade or a forced
-override without checking generator compatibility. Production-only and full
-development audits must be reported separately.
+The SDK pins the JCO component generator in `package.json`. After changing it or
+the npm lockfile, run `./tools/kontor build sdk` from the repository root and
+commit the regenerated component and build metadata. Run `npm run build`,
+`npm test -- --run` and `npm run test:package` in `sdk` to check the bindings.
+Run both `npm audit` and `npm audit --omit=dev` to distinguish build tooling
+findings from dependencies shipped to consumers.
 
 ## Native storage contracts
 

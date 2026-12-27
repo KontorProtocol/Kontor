@@ -59,6 +59,14 @@ API bindings are exported by the complete `indexer-types` library test suite.
 Ordinary Rust tests instead export into an ignored directory under that crate;
 a filtered test run cannot truncate the SDK's checked-in bindings.
 
+Linked-node qualification fingerprints local package files, including the
+ignored `core/indexer-types/bindings/bindings.d.ts`. When running the binding
+tests in a checkout used for qualification, set `TS_RS_EXPORT_DIR` to an
+absolute directory outside the checkout. If a previous test left this file
+behind, move it out before verifying references. Regenerating the references
+with a local test export present will produce different results on a clean
+checkout.
+
 `--check` compares bytes, including new and removed files and nested SDK
 interfaces. It leaves checkout outputs untouched and retains candidates for CI
 upload or inspection. A compilation/generation failure also leaves them intact.

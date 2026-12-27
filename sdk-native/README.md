@@ -4,7 +4,7 @@ React Native (JSI) backend for [`@kontor/sdk`](../sdk). Provides the exact
 same `KontorBackend` surface as the WASM component — BLS signing, `Inst`
 (de)serialization, the `Wit` WAVE codec, and `numerics` — but backed by a
 **native library** built from the same Rust source (`core/kontor-sdk-native`,
-a uniffi wrapper over `core/kontor-core`), because Hermes/JSC has no
+a UniFFI wrapper over `core/kontor-sdk`), because Hermes/JSC has no
 `WebAssembly`.
 
 Because it's the same Rust the indexer compiles, on-device bytes are
@@ -13,8 +13,8 @@ identical to the chain's verification path.
 ## How it fits together
 
 ```
-core/kontor-core   (pure Rust: BLS, Inst codec, Wit, numerics)
-     ├── core/kontor-sdk     → WASM component  → @kontor/sdk (web/Node)
+core/kontor-sdk   (Rust BLS, Inst codec, Wit, numerics)
+     ├── WASM component → @kontor/sdk (web/Node)
      └── core/kontor-sdk-native  → uniffi          → @kontor/sdk-native (RN)
                                    │
                         uniffi-bindgen-react-native
@@ -32,7 +32,7 @@ The calls are **synchronous** (JSI), matching the web API — `Decimal.add`,
 
 ## Status
 
-The Rust crates (`kontor-core` + `kontor-sdk-native`), the SDK-side
+The Rust crates (`kontor-sdk` + `kontor-sdk-native`), the SDK-side
 `react-native` wiring, this package's binding layer, and the Expo
 integration are done: `src/index.ts` installs the Rust crate into the JS
 runtime (`installRustCrate()` + uniffi `initialize()`) and re-shapes the

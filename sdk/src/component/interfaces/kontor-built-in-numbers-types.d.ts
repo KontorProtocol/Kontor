@@ -6,7 +6,7 @@
  * 
  * ## `"minus"`
  */
-export type Sign = 'plus' | 'minus';
+export type Sign = "plus" | "minus";
 /**
  * # Variants
  * 
@@ -16,7 +16,7 @@ export type Sign = 'plus' | 'minus';
  * 
  * ## `"greater"`
  */
-export type Ordering = 'less' | 'equal' | 'greater';
+export type Ordering = "less" | "equal" | "greater";
 export interface Integer {
   r0: bigint,
   r1: bigint,

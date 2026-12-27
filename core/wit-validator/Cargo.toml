@@ -9,9 +9,6 @@ std = []
 
 [dependencies]
 wit-parser = { workspace = true }
-anyhow = { workspace = true }
-
-[dev-dependencies]
 
 [lints]
 workspace = true
