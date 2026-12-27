@@ -11,7 +11,6 @@ use malachitebft_app_channel::app::streaming::{StreamContent, StreamId, StreamMe
 use malachitebft_app_channel::app::types::PeerId;
 use malachitebft_core_consensus::Role;
 use malachitebft_core_types::{Round, Validity};
-use malachitebft_engine::host::Next;
 use tempfile::TempDir;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
@@ -88,7 +87,8 @@ async fn closed_height_rejects_late_round_and_proposal_requests() -> Result<()> 
     let (reply, next) = oneshot::channel();
     reactor.handle_finalized(proof, reply).await?;
     reactor.advance().await?;
-    assert!(matches!(next.await?, Next::Start(h, _) if h == Height::new(2)));
+    next.await?;
+    assert!(reactor.consensus.current_height == Height::new(2));
     let (reply_value, received) = oneshot::channel();
     reactor
         .handle_consensus_msg(AppMsg::StartedRound {
@@ -159,9 +159,8 @@ async fn certified_a_b_a_replacement_preserves_history_and_restores_execution() 
         let (reply, next) = oneshot::channel();
         reactor.handle_finalized(proof, reply).await?;
         reactor.advance().await?;
-        let Next::Start(next_height, _) = next.await? else {
-            panic!("missing successor")
-        };
+        next.await?;
+        let next_height = reactor.consensus.current_height;
         assert_eq!(next_height, Height::new(index as u64 + 2));
         let conn = reactor.db_conn();
         let state = canonical_history::state(&conn).await?;
@@ -351,9 +350,8 @@ async fn check_handoff(deferred: bool, exiting: bool, before_finalized: bool) ->
             return check_exit_recovery(reactor, &dir, &genesis).await;
         }
         execution?;
-        let Next::Start(next_height, params) = timeout(Duration::from_secs(5), next).await?? else {
-            panic!("expected the next consensus height");
-        };
+        let params = timeout(Duration::from_secs(5), next).await??;
+        let next_height = reactor.consensus.current_height;
         assert_eq!(next_height, Height::new(block_height));
         assert_eq!(
             params.validator_set.total_voting_power(),

@@ -1,6 +1,6 @@
 use malachitebft_app_channel::AppMsg;
 #[cfg(kontor_consensus_runtime)]
-use malachitebft_engine::host::Next;
+use malachitebft_core_types::HeightParams;
 #[cfg(kontor_consensus_runtime)]
 use tokio::sync::oneshot;
 
@@ -14,7 +14,7 @@ pub(crate) enum Message {
     Finalized {
         certificate: CommitCertificate<Ctx>,
         evidence: String,
-        reply: oneshot::Sender<Next<Ctx>>,
+        reply: oneshot::Sender<HeightParams<Ctx>>,
     },
 }
 

@@ -136,7 +136,7 @@ pub struct Config {
     #[clap(
         long,
         env = "CONSENSUS_PEERS",
-        help = "Comma-separated multiaddrs of persistent consensus peers",
+        help = "Comma-separated consensus peer multiaddrs ending in /p2p/<peer-id>",
         value_delimiter = ','
     )]
     pub consensus_peers: Vec<String>,

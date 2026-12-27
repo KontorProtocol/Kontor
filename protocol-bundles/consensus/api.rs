@@ -112,6 +112,7 @@ pub enum Request {
         end: u64,
     },
     SyncedValue {
+        certificate_value_id: [u8; 32],
         height: u64,
         round: Option<u32>,
         proposer: [u8; 20],
@@ -124,12 +125,6 @@ pub enum Request {
         address: [u8; 20],
         value_id: [u8; 32],
     },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum NextHeight {
-    Start(HeightParameters),
-    Restart(HeightParameters),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,7 +146,7 @@ pub enum Response {
     },
     ProposalPart(Option<ProposalBytes>),
     Decided,
-    Finalized(NextHeight),
+    Finalized(HeightParameters),
     HistoryMinHeight(u64),
     DecidedValues(Vec<SyncedValueBytes>),
     SyncedValue(SyncOutcome),
@@ -193,6 +188,7 @@ pub enum Bootstrap {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PeerSelection {
+    Score,
     Kademlia,
     Random,
 }

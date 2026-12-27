@@ -40,8 +40,7 @@ Generally out of scope:
 
 - Denial of service from validly-priced transactions or ordinary resource use,
   and theoretical issues with no practical attack path.
-- Advisories in third-party dependencies that are not reachable from Kontor
-  (see `core/.cargo/audit.toml` for the documented, non-reachable set).
+- Advisories in third-party dependencies that are not reachable from Kontor.
 - Findings that require a compromised operator host or already-leaked keys.
 
 ## Threat Model

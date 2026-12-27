@@ -86,7 +86,7 @@ impl SignerAdapter {
 
 #[async_trait]
 impl Signer<Ctx> for SignerAdapter {
-    async fn sign_vote(&self, vote: Vote) -> Result<SignedVote<Ctx>, Error> {
+    async fn sign_vote(&self, vote: Vote) -> Result<Option<SignedVote<Ctx>>, Error> {
         let step = match vote.typ {
             VoteType::Prevote => VoteStep::Prevote,
             VoteType::Precommit => VoteStep::Precommit,
@@ -106,10 +106,13 @@ impl Signer<Ctx> for SignerAdapter {
             preimage: vote.to_sign_bytes().to_vec(),
         };
         let signature = self.sign(request).await?;
-        Ok(SignedVote::new(vote, signature))
+        Ok(Some(SignedVote::new(vote, signature)))
     }
 
-    async fn sign_proposal(&self, proposal: Proposal) -> Result<SignedProposal<Ctx>, Error> {
+    async fn sign_proposal(
+        &self,
+        proposal: Proposal,
+    ) -> Result<Option<SignedProposal<Ctx>>, Error> {
         let round = proposal.round.as_u32().ok_or_else(Error::new)?;
         let request = SigningRequest::Proposal {
             generation: self.generation,
@@ -121,7 +124,7 @@ impl Signer<Ctx> for SignerAdapter {
             preimage: proposal.to_sign_bytes().to_vec(),
         };
         let signature = self.sign(request).await?;
-        Ok(SignedProposal::new(proposal, signature))
+        Ok(Some(SignedProposal::new(proposal, signature)))
     }
 
     async fn sign_vote_extension(
@@ -285,7 +288,8 @@ mod tests {
             .unwrap()
             .sign_vote(vote.clone())
             .await
-            .unwrap();
+            .unwrap()
+            .expect("configured authority must sign");
         let value = test_fixtures::block();
         let proposal = Proposal::new(
             Height::new(4),
@@ -300,7 +304,8 @@ mod tests {
             .unwrap()
             .sign_proposal(proposal.clone())
             .await
-            .unwrap();
+            .unwrap()
+            .expect("configured authority must sign");
         assert!(
             context
                 .signer

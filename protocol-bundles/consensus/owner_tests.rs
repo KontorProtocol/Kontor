@@ -211,7 +211,9 @@ fn real_engine_ready_reply_stop_and_reopen_same_wal_and_port() {
     let mut owner = start(Config::new("/ip4/127.0.0.1/tcp/0"), &directory, 1);
     let event = ready(&mut owner);
     let address = listen_address(&mut owner);
-    assert!(!address.ends_with("/0"));
+    let (transport, peer) = address.rsplit_once("/p2p/").unwrap();
+    assert!(!transport.ends_with("/0"));
+    assert!(!peer.is_empty());
     assert_eq!(
         owner.respond(event.reply.unwrap(), Response::Ready(test_params(1))),
         Ok(Delivery::Delivered)
@@ -225,7 +227,7 @@ fn real_engine_ready_reply_stop_and_reopen_same_wal_and_port() {
         owner.respond(event.reply.unwrap(), Response::Ready(test_params(1))),
         Err(ReplyError::StaleGeneration)
     );
-    let mut next = start(Config::new(&address), &directory, 2);
+    let mut next = start(Config::new(transport), &directory, 2);
     ready(&mut next);
     next.request_stop();
     assert!(next.wait_stopped(Duration::from_secs(10)).unwrap());

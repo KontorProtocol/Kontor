@@ -1,13 +1,13 @@
-use anyhow::{Error, Result, bail, ensure};
+use anyhow::{Context, Error, Result, bail, ensure};
 use malachitebft_app_channel::AppMsg;
 use malachitebft_core_consensus::{LocallyProposedValue, ProposedValue, Role, VoteExtensionError};
-use malachitebft_engine::host::{Next, SyncedValueOutcome};
+use malachitebft_engine::host::SyncedValueOutcome;
 use prost::Message;
 use tokio::sync::oneshot::Sender;
 
 use crate::api::{
-    CertificateBytes, Event, NextHeight, ProposalPartBytes, ReplyKind, ReplyToken, Request,
-    Response, Role as PublicRole, SyncOutcome,
+    CertificateBytes, Event, ProposalPartBytes, ReplyKind, ReplyToken, Request, Response,
+    Role as PublicRole, SyncOutcome,
 };
 use crate::bridge_types::{check_length, encode_message, height_params, message, round};
 use crate::consensus::codec::{decode_synced_value, encode_commit_certificate};
@@ -221,20 +221,18 @@ impl Bridge {
                 // Evidence is diagnostic only in the existing reactor.
                 let evidence = format!("{evidence:?}");
                 check_length(evidence.len())?;
-                let token = self.register(ReplyKind::Finalized, reply, |response| {
+                let successor = certificate
+                    .height
+                    .as_u64()
+                    .checked_add(1)
+                    .context("finalized height overflow")?;
+                let token = self.register(ReplyKind::Finalized, reply, move |response| {
                     let Response::Finalized(next) = response else {
                         bail!("wrong finalized response")
                     };
-                    Ok(match next {
-                        NextHeight::Start(params) => {
-                            let (height, params) = height_params(params)?;
-                            Next::Start(height, params)
-                        }
-                        NextHeight::Restart(params) => {
-                            let (height, params) = height_params(params)?;
-                            Next::Restart(height, params)
-                        }
-                    })
+                    let (height, params) = height_params(next)?;
+                    ensure!(height.as_u64() == successor, "wrong successor height");
+                    Ok(params)
                 })?;
                 (
                     Request::Finalized {
@@ -293,6 +291,7 @@ impl Bridge {
                 (Request::DecidedValues { start, end }, Some(token))
             }
             AppMsg::ProcessSyncedValue {
+                certificate_value_id,
                 height,
                 round,
                 proposer,
@@ -310,7 +309,8 @@ impl Bridge {
                             ensure!(
                                 value.height == height
                                     && value.round == round
-                                    && value.proposer == proposer,
+                                    && value.proposer == proposer
+                                    && value.value.id() == certificate_value_id,
                                 "synced proposal position mismatch"
                             );
                             SyncedValueOutcome::Verdict(value)
@@ -321,6 +321,7 @@ impl Bridge {
                 })?;
                 (
                     Request::SyncedValue {
+                        certificate_value_id: certificate_value_id.0,
                         height: height.as_u64(),
                         round: round.as_u32(),
                         proposer: proposer.into_inner(),

@@ -216,9 +216,12 @@ impl<'a> ProofVerifier<'a> {
                     NilOrVal::Val(self.value_id),
                     Address::new(address),
                 );
-                PublicKey::from_bytes(member.key)?
-                    .verify(&vote.to_sign_bytes(), &signature)
-                    .context("invalid certificate signature")?;
+                ensure!(
+                    PublicKey::from_bytes(member.key)?
+                        .verify(&vote.to_sign_bytes(), &signature)
+                        .is_ok(),
+                    "invalid certificate signature"
+                );
                 self.power = self
                     .power
                     .checked_add(member.power)

@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use libsql::Connection;
-use malachitebft_engine::host::Next;
+use malachitebft_core_types::HeightParams;
 use prost::Message;
 use tokio::sync::oneshot;
 
@@ -97,7 +97,7 @@ impl ConsensusState {
         &mut self,
         conn: &Connection,
         completed: Height,
-    ) -> Result<Option<Next<Ctx>>> {
+    ) -> Result<Option<HeightParams<Ctx>>> {
         let frontier = certified_history::frontier(conn).await?;
         ensure!(
             frontier.status == Status::Ready,
@@ -137,7 +137,7 @@ impl ConsensusState {
             .iter()
             .position(|validator| validator.address == self.address);
         self.current_height = next;
-        Ok(Some(Next::Start(next, self.height_params())))
+        Ok(Some(self.height_params()))
     }
 
     pub(super) async fn finalized_value(

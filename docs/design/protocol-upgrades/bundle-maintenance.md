@@ -51,10 +51,18 @@ Use this maintenance sequence after changing prelaunch P1:
 4. If coordinator inputs changed, run `tools/kontor freeze-consensus --write`.
    Inspect changed inventories and identities, then run focused and linked tests.
 
-The temporary Gossipsub PRUNE backport, its exact source provenance, audit
-exception and removal steps are recorded in
-`core/vendor/libp2p-gossipsub/KONTOR-PATCH.md`. Keep the active network graph
-patches and lockfiles aligned until the selected upstream crate contains the fix.
+Malachite 0.9.0 requires a peer ID on each persistent address. Use the full
+dial address from the seed's status, ending in `/p2p/<peer-id>`. Keep the bind
+address transport-only. Verify peer IDs against the intended operator keys
+and reject duplicate addresses. Roll out together unless mixed-version
+peer connectivity and WAL recovery have been verified. Preserve the WAL,
+network key and durable signing state across restarts. A safety halt requires
+operator investigation before restart.
+
+Audit core, node, consensus-first and both Pulley graphs together. Keep the
+fork's tracked if-watch implementation. Gossipsub 0.50.1 includes the upstream
+unknown-topic PRUNE guard. The standalone Malachite workspace includes optional
+ECDSA signers outside Kontor's Ed25519 graphs and needs a separate audit.
 
 For local Cargo and bundle commands, use the parent directory's `local-build`
 helper and shared slots as described in `AGENTS.md`. No parallel manual P1/P2

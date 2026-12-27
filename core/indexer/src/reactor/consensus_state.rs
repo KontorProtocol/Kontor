@@ -16,7 +16,6 @@ use malachitebft_app_channel::app::streaming::{StreamContent, StreamId, StreamMe
 use malachitebft_app_channel::app::types::LocallyProposedValue;
 use malachitebft_app_channel::app::types::core::Round;
 use malachitebft_core_types::{HeightParams, LinearTimeouts};
-use malachitebft_engine::host::Next;
 
 use prost::Message;
 
@@ -92,7 +91,7 @@ pub struct ConsensusState {
 
     // A decided block may arrive after its certificate; finish its lifecycle
     // before choosing the next height's validator set.
-    pub pending_next_height: Option<(Height, tokio::sync::oneshot::Sender<Next<Ctx>>)>,
+    pub pending_next_height: Option<(Height, tokio::sync::oneshot::Sender<HeightParams<Ctx>>)>,
     pub early_proposals: Vec<(ProposalParts, usize)>,
 
     pub(super) engine: Engine,

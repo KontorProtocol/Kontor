@@ -11,8 +11,8 @@ use crate::container::sha256;
 use crate::snapshot::verify_snapshot;
 use crate::symbol_audit::suffix;
 
-pub const MALACHITE_REVISION: &str = "9733a8ccbacf0c6bdf16dbb0111cbd34a59aa7a4";
-pub const MALACHITE_VERSION: &str = "0.9.0-kontor.1";
+pub const MALACHITE_REVISION: &str = "a0282495d705f8e792560cb886554ad3addb4644";
+pub const MALACHITE_VERSION: &str = "0.9.0-kontor.2";
 pub const WASMTIME_REVISION: &str = "7c633a16f5ef9a3576dfa60eff85629fad7507e1";
 pub const WASMTIME_VERSION: &str = "51.0.2-kontor.2";
 const K3_SNAPSHOT: &str = "d9d80e4af271ff122aea598778b2f36d0a2d170ffa86ff32a9f42a6328a01c09";

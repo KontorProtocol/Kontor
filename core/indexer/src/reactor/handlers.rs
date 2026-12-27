@@ -192,9 +192,8 @@ impl<E: Executor> Reactor<E> {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        reply
-            .send(values)
-            .map_err(|_| anyhow::anyhow!("Failed to send GetDecidedValues reply"))?;
+        // Sync may time out and close the reply while this history read is in flight.
+        let _ = reply.send(values);
         Ok(())
     }
 
@@ -203,6 +202,7 @@ impl<E: Executor> Reactor<E> {
         height: Height,
         round: Round,
         proposer: Address,
+        certificate_value_id: ValueId,
         value_bytes: bytes::Bytes,
         reply: tokio::sync::oneshot::Sender<SyncedValueOutcome<Ctx>>,
     ) -> Result<()> {
@@ -214,6 +214,7 @@ impl<E: Executor> Reactor<E> {
         }
         let decoded: Result<Value, _> = ProtobufCodec.decode(value_bytes);
         let result = if let Ok(value) = decoded
+            && value.id() == certificate_value_id
             && value.descriptor().context == self.consensus.protocol_context
         {
             if let Err(error) = branch::validate(
@@ -427,9 +428,7 @@ impl<E: Executor> Reactor<E> {
                     .min_decided_height(&self.db_conn())
                     .await?
                     .unwrap_or(Height::new(1));
-                reply
-                    .send(min)
-                    .map_err(|_| anyhow::anyhow!("Failed to send GetHistoryMinHeight reply"))?;
+                let _ = reply.send(min);
             }
 
             AppMsg::GetDecidedValues { range, reply } => {
@@ -440,11 +439,19 @@ impl<E: Executor> Reactor<E> {
                 height,
                 round,
                 proposer,
+                certificate_value_id,
                 value_bytes,
                 reply,
             } => {
-                self.handle_process_synced_value(height, round, proposer, value_bytes, reply)
-                    .await?;
+                self.handle_process_synced_value(
+                    height,
+                    round,
+                    proposer,
+                    certificate_value_id,
+                    value_bytes,
+                    reply,
+                )
+                .await?;
             }
 
             AppMsg::RestreamProposal {

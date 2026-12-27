@@ -16,7 +16,6 @@ use indexer_types::{BlockRow, Event};
 use libsql::{Connection, params};
 use malachitebft_app_channel::app::types::ProposedValue;
 use malachitebft_core_types::{CommitSignature, NilOrVal, Round, Validity};
-use malachitebft_engine::host::Next;
 use serde_json::{Value as Json, json};
 use tempfile::TempDir;
 use tokio::sync::oneshot::error::TryRecvError;
@@ -979,7 +978,8 @@ async fn qualify_live_closure(reactor: &mut Reactor<RuntimeExecutor>) -> Result<
     conn.execute_batch("DROP TRIGGER interrupt_live_stage")
         .await?;
     reactor.advance().await?;
-    ensure!(matches!(next.await?, Next::Start(height, _) if height == Height::new(14)));
+    next.await?;
+    ensure!(reactor.consensus.current_height == Height::new(14));
     ensure!(reactor.execution.last_height == 107 && reactor.execution.last_hash == Some(hash));
     ensure!(
         select_block_at_height(&conn, 107)
@@ -993,7 +993,8 @@ async fn qualify_live_closure(reactor: &mut Reactor<RuntimeExecutor>) -> Result<
     let (reply, next) = oneshot::channel();
     reactor.handle_finalized(proof, reply).await?;
     reactor.advance().await?;
-    ensure!(matches!(next.await?, Next::Start(height, _) if height == Height::new(14)));
+    next.await?;
+    ensure!(reactor.consensus.current_height == Height::new(14));
     ensure!(completion::completed(&conn, 13).await? == completed);
 
     let value = Value::new_batch_raw(reactor.consensus.protocol_context, 107, hash, vec![])?;
@@ -1007,7 +1008,8 @@ async fn qualify_live_closure(reactor: &mut Reactor<RuntimeExecutor>) -> Result<
     let (reply, next) = oneshot::channel();
     reactor.handle_finalized(proof, reply).await?;
     reactor.advance().await?;
-    ensure!(matches!(next.await?, Next::Start(height, _) if height == Height::new(15)));
+    next.await?;
+    ensure!(reactor.consensus.current_height == Height::new(15));
     ensure!(completion::completed(&conn, 14).await? == completed);
     let mut heartbeats = 0;
     while let Ok(event) = events.try_recv() {

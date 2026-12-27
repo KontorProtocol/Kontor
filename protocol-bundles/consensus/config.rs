@@ -66,6 +66,7 @@ impl Config {
                         selector: match input.discovery.selection {
                             PeerSelection::Kademlia => Selector::Kademlia,
                             PeerSelection::Random => Selector::Random,
+                            PeerSelection::Score => Selector::Score,
                         },
                         ..Default::default()
                     },

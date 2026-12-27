@@ -276,6 +276,37 @@ async fn failed_local_persistence_does_not_release_proposal_reply() -> Result<()
 }
 
 #[tokio::test]
+async fn abandoned_history_reads_do_not_stop_the_reactor() -> Result<()> {
+    let key = PrivateKey::from([17; 32]);
+    let genesis = test_genesis(&[GenesisValidator {
+        x_only_pubkey: "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798".into(),
+        ed25519_pubkey: key.public_key().as_bytes().to_vec(),
+        stake: Decimal::from("100"),
+    }]);
+    let directory = TempDir::new()?;
+    let mut reactor = certified_fixture::reactor(directory.path(), &genesis, key, 1).await?;
+    let (reply, expired) = oneshot::channel();
+    drop(expired);
+    reactor
+        .handle_consensus_msg(AppMsg::GetHistoryMinHeight { reply })
+        .await?;
+    let (reply, expired) = oneshot::channel();
+    drop(expired);
+    reactor
+        .handle_consensus_msg(AppMsg::GetDecidedValues {
+            range: Height::new(1)..=Height::new(2),
+            reply,
+        })
+        .await?;
+    let (reply, next) = oneshot::channel();
+    reactor
+        .handle_consensus_msg(AppMsg::GetHistoryMinHeight { reply })
+        .await?;
+    assert_eq!(next.await?, Height::new(1));
+    Ok(())
+}
+
+#[tokio::test]
 async fn synced_bodies_are_durable_without_claiming_normal_round_slots() -> Result<()> {
     let key = PrivateKey::from([17; 32]);
     let genesis = test_genesis(&[GenesisValidator {
@@ -292,6 +323,29 @@ async fn synced_bodies_are_durable_without_claiming_normal_round_slots() -> Resu
     let normal = Value::from_input(block.exact_input(context)?)?;
     let other_block = certified_fixture::block(1, block.prev_hash, 11, Vec::new());
     let synced = Value::from_input(other_block.exact_input(context)?)?;
+    let (reply, received) = oneshot::channel();
+    reactor
+        .handle_consensus_msg(AppMsg::ProcessSyncedValue {
+            height,
+            round,
+            proposer: reactor.consensus.address,
+            certificate_value_id: normal.id(),
+            value_bytes: ProtobufCodec.encode(&synced)?,
+            reply,
+        })
+        .await?;
+    assert!(matches!(received.await?, SyncedValueOutcome::PeerFault));
+    assert_eq!(
+        reactor
+            .db_conn()
+            .query("SELECT COUNT(*) FROM consensus_proposal_inputs", ())
+            .await?
+            .next()
+            .await?
+            .unwrap()
+            .get::<i64>(0)?,
+        0
+    );
     for value in [&synced, &synced] {
         let (reply, received) = oneshot::channel();
         reactor
@@ -299,6 +353,7 @@ async fn synced_bodies_are_durable_without_claiming_normal_round_slots() -> Resu
                 height,
                 round,
                 proposer: reactor.consensus.address,
+                certificate_value_id: value.id(),
                 value_bytes: ProtobufCodec.encode(value)?,
                 reply,
             })
@@ -315,6 +370,7 @@ async fn synced_bodies_are_durable_without_claiming_normal_round_slots() -> Resu
             height,
             round,
             proposer: reactor.consensus.address,
+            certificate_value_id: synced.id(),
             value_bytes: ProtobufCodec.encode(&synced)?,
             reply,
         })
@@ -337,6 +393,7 @@ async fn synced_bodies_are_durable_without_claiming_normal_round_slots() -> Resu
                 height: request_height,
                 round,
                 proposer: reactor.consensus.address,
+                certificate_value_id: synced.id(),
                 value_bytes: bytes,
                 reply,
             })

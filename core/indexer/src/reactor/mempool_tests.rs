@@ -12,7 +12,6 @@ use bitcoin::{Network, OutPoint, Transaction as BitcoinTransaction, Witness};
 use futures_util::{future::BoxFuture, poll};
 use indexer_types::Transaction;
 use malachitebft_core_types::Round;
-use malachitebft_engine::host::Next;
 use malachitebft_engine::node::NodeRef;
 use tempfile::TempDir;
 use tokio::sync::{mpsc, oneshot};
@@ -71,7 +70,8 @@ async fn fixture() -> Result<(Reactor<RuntimeExecutor>, TempDir)> {
     let (reply, next) = oneshot::channel();
     trial.handle_finalized(proof, reply).await?;
     trial.advance().await?;
-    ensure!(matches!(next.await?, Next::Start(height, _) if height == Height::new(2)));
+    next.await?;
+    ensure!(trial.consensus.current_height == Height::new(2));
     Ok((trial, directory))
 }
 

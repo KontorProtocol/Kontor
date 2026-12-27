@@ -56,6 +56,11 @@ fn typed_factory_requires_ready_ack_before_running_and_preserves_follower_mode()
     let directory = Directory::new();
     let config = config(&directory);
     let prepared = Config::prepare(&config, false).unwrap();
+    // Pin the Ed25519 identity multiaddress independently of the libp2p helper.
+    assert_eq!(
+        prepared.keypair.public().to_peer_id().to_string(),
+        "12D3KooWRawPbxPtP1eZaJpumGnyWX2DcUyd3RQnydr3eAto4Az7"
+    );
     assert!(!prepared.config.consensus().enabled);
     assert_eq!(
         prepared.keypair.public().to_peer_id().to_bytes(),

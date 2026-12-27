@@ -190,14 +190,17 @@ impl Verifier<Ctx> for Ed25519Provider {
 
 #[async_trait]
 impl Signer<Ctx> for Ed25519Provider {
-    async fn sign_vote(&self, vote: Vote) -> Result<SignedVote<Ctx>, Error> {
+    async fn sign_vote(&self, vote: Vote) -> Result<Option<SignedVote<Ctx>>, Error> {
         let signature = self.sign(&vote.to_sign_bytes());
-        Ok(SignedVote::new(vote, signature))
+        Ok(Some(SignedVote::new(vote, signature)))
     }
 
-    async fn sign_proposal(&self, proposal: Proposal) -> Result<SignedProposal<Ctx>, Error> {
+    async fn sign_proposal(
+        &self,
+        proposal: Proposal,
+    ) -> Result<Option<SignedProposal<Ctx>>, Error> {
         let signature = self.private_key.sign(&proposal.to_sign_bytes());
-        Ok(SignedProposal::new(proposal, signature))
+        Ok(Some(SignedProposal::new(proposal, signature)))
     }
 
     async fn sign_vote_extension(
