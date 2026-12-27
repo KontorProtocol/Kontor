@@ -116,6 +116,10 @@ impl ConsensusState {
             "completed height protocol context differs"
         );
         let (context, next, authority) = certified_startup(conn).await?;
+        ensure!(
+            completed.as_u64().checked_add(1) == Some(next.as_u64()),
+            "certified successor height differs"
+        );
         #[cfg(not(kontor_managed))]
         ensure!(
             context == self.protocol_context,

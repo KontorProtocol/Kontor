@@ -148,10 +148,12 @@ impl Engine {
             Backend::Legacy {
                 channels, handle, ..
             } => {
-                let message = channels.consensus.recv().await;
-                if message.is_none()
-                    && let Some(reason) = handle.safety_hang.borrow().as_ref()
-                {
+                let message = tokio::select! {
+                    biased;
+                    _ = handle.safety_hang.changed() => None,
+                    message = channels.consensus.recv() => message,
+                };
+                if let Some(reason) = handle.safety_hang.borrow().as_ref() {
                     anyhow::bail!("consensus safety halt: {reason}");
                 }
                 Ok(message.map(Into::into))

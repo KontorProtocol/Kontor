@@ -101,6 +101,37 @@ fn typed_factory_requires_ready_ack_before_running_and_preserves_follower_mode()
 }
 
 #[test]
+fn signing_failure_stops_the_owner_even_if_shutdown_races_the_next_poll() {
+    for stop_first in [false, true] {
+        let directory = Directory::new();
+        let mut engine = follower(config(&directory)).unwrap();
+        ready(&mut engine);
+        let reason = SigningError::Storage("write failed".into());
+        let expected = EngineError::Failed(reason.to_string());
+        engine.signing_failure.set(reason).unwrap();
+        if stop_first {
+            engine.request_stop().unwrap();
+        } else {
+            assert_eq!(engine.poll().unwrap_err(), expected);
+        }
+        assert_eq!(engine.state(), EngineState::Stopping);
+        assert_eq!(engine.wait_stopped(Duration::from_secs(10)), Err(expected));
+        assert_eq!(engine.state(), EngineState::Joined);
+    }
+}
+
+#[test]
+fn retiring_signer_can_observe_the_coordinators_fence() {
+    let directory = Directory::new();
+    let mut engine = follower(config(&directory)).unwrap();
+    ready(&mut engine);
+    engine.request_stop().unwrap();
+    engine.signing_failure.set(SigningError::Fenced).unwrap();
+    assert!(engine.wait_stopped(Duration::from_secs(10)).unwrap());
+    assert_eq!(engine.state(), EngineState::Joined);
+}
+
+#[test]
 fn occupied_listener_cannot_be_reported_as_a_running_engine() {
     let directory = Directory::new();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
