@@ -77,8 +77,8 @@
       "effective_artifact": {
         "execution_definition": "4a9a86a792f820baf38907eac0479d85d66d28767e41c904b9abe793f800e919",
         "protocol_id": "1111111111111111111111111111111111111111111111111111111111111111",
-        "published_sha256": "277fa3d24b4fcac4f38c45edd924708af4e2e04ea912f37cfb125b363517c1b1",
-        "sha256": "277fa3d24b4fcac4f38c45edd924708af4e2e04ea912f37cfb125b363517c1b1",
+        "published_sha256": "c3ef0a875ca946de272ec2da94a09ac3cf1aff3f2479fcae3741f177ac08f14d",
+        "sha256": "c3ef0a875ca946de272ec2da94a09ac3cf1aff3f2479fcae3741f177ac08f14d",
         "source": "publication"
       },
       "entries": [
@@ -93,8 +93,8 @@
       "effective_artifact": {
         "execution_definition": "c6aedae4f468350ee5d33456cad0d6cf10140d30bb879913dedd55a9f0f1ea35",
         "protocol_id": "2222222222222222222222222222222222222222222222222222222222222222",
-        "published_sha256": "277fa3d24b4fcac4f38c45edd924708af4e2e04ea912f37cfb125b363517c1b1",
-        "sha256": "277fa3d24b4fcac4f38c45edd924708af4e2e04ea912f37cfb125b363517c1b1",
+        "published_sha256": "c3ef0a875ca946de272ec2da94a09ac3cf1aff3f2479fcae3741f177ac08f14d",
+        "sha256": "c3ef0a875ca946de272ec2da94a09ac3cf1aff3f2479fcae3741f177ac08f14d",
         "source": "publication"
       },
       "entries": [
