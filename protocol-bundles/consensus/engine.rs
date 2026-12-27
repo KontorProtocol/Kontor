@@ -81,6 +81,10 @@ impl Engine {
         if self.failure.is_none()
             && let Some(reason) = self.signing_failure.get()
         {
+            if matches!(reason, SigningError::Fenced) {
+                self.request_stop()?;
+                return Err(EngineError::Stopping);
+            }
             self.fail(EngineError::Failed(reason.to_string()));
         }
         if matches!(

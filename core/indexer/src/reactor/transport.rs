@@ -150,7 +150,7 @@ impl Engine {
             } => {
                 let message = tokio::select! {
                     biased;
-                    _ = handle.safety_hang.changed() => None,
+                    Ok(()) = handle.safety_hang.changed() => None,
                     message = channels.consensus.recv() => message,
                 };
                 if let Some(reason) = handle.safety_hang.borrow().as_ref() {

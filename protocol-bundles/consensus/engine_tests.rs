@@ -125,8 +125,9 @@ fn retiring_signer_can_observe_the_coordinators_fence() {
     let directory = Directory::new();
     let mut engine = follower(config(&directory)).unwrap();
     ready(&mut engine);
-    engine.request_stop().unwrap();
     engine.signing_failure.set(SigningError::Fenced).unwrap();
+    assert_eq!(engine.poll(), Err(EngineError::Stopping));
+    assert_eq!(engine.failure(), None);
     assert!(engine.wait_stopped(Duration::from_secs(10)).unwrap());
     assert_eq!(engine.state(), EngineState::Joined);
 }

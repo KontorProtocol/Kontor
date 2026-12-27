@@ -515,10 +515,14 @@ fn drive(
                 return Err(error);
             }
         }
-        if pending.is_none()
-            && let EnginePoll::Event(event) = engine.poll()?
-        {
-            pending = Some(event);
+        if pending.is_none() {
+            match engine.poll() {
+                // Retirement can fence a signer after the loop checked the stop flag.
+                Err(EngineError::Stopping) if stop.load(Ordering::Acquire) => return Ok(()),
+                Err(error) => return Err(error),
+                Ok(EnginePoll::Event(event)) => pending = Some(event),
+                Ok(_) => {}
+            }
         }
         if let Some(event) = pending.take() {
             match events.try_send(event) {
