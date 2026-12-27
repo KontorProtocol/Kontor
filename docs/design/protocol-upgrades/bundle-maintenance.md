@@ -57,12 +57,28 @@ address transport-only. Verify peer IDs against the intended operator keys
 and reject duplicate addresses. Roll out together unless mixed-version
 peer connectivity and WAL recovery have been verified. Preserve the WAL,
 network key and durable signing state across restarts. A safety halt requires
-operator investigation before restart.
+operator investigation before restart. In particular, a Helm chart supplying
+`/dns4/<service>/tcp/<port>` must append the identity of the intended validator.
+Do not append the peer ID to the local bind address.
+
+The managed engine stops on a durable signing failure. Malachite may record an
+abstention for the failed operation. Replaying it cannot produce a second
+signature. A retiring generation can observe its own signing fence during
+shutdown. A storage failure still fails the join and blocks replacement.
 
 Audit core, node, consensus-first and both Pulley graphs together. Keep the
 fork's tracked if-watch implementation. Gossipsub 0.50.1 includes the upstream
 unknown-topic PRUNE guard. The standalone Malachite workspace includes optional
 ECDSA signers outside Kontor's Ed25519 graphs and needs a separate audit.
+
+To check the guard on an upgrade, copy the selected Gossipsub crate into a
+temporary directory and append `tools/protocol-bundles/tests/gossipsub-prune.rs`
+to its `src/behaviour/tests/graft_prune.rs`. The test reads private backoff
+state. The 0.50.1 package omits its workspace test dependency, so add
+`quickcheck = "1.1.0"` under `[dev-dependencies]` in the copy. Run
+`cargo test --lib test_handle_prune` against that manifest. Both the upstream
+mesh test and the mixed known and unknown topic test must pass. Keep these
+test dependencies out of the production graphs.
 
 For local Cargo and bundle commands, use the parent directory's `local-build`
 helper and shared slots as described in `AGENTS.md`. No parallel manual P1/P2
