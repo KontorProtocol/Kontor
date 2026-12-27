@@ -19,6 +19,5 @@ postcard = { workspace = true }
 wit-bindgen = { workspace = true }
 ts-rs = { workspace = true }
 bon = { workspace = true }
-indexmap = { workspace = true }
 
 bitcoin = { workspace = true, features = ["serde"] }

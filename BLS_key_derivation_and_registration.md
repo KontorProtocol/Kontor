@@ -104,7 +104,7 @@ Then signs with the derived BLS secret key using `KONTOR_BLS_DST` as DST:
 
 Reference implementation lives in:
 
-- `core/indexer/tests/bls_key_derivation_and_registration.rs`
+- `core/indexer/tests/contracts/bls_key_derivation_and_registration.rs`
 
 The deterministic derivation outputs below (`x_only_pubkey`, `bls_pubkey`) should match the reference implementation.
 

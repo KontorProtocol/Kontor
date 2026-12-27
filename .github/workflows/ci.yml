@@ -98,6 +98,11 @@ jobs:
         working-directory: ./core
       - name: Install cargo-audit
         run: cargo binstall cargo-audit --no-confirm
+      - name: Audit build and evidence tools
+        run: |
+          cargo audit --file core/kontor-build/Cargo.lock
+          cargo audit --file tools/native-crypto/object-report/Cargo.lock
+          cargo audit --file tools/native-stack/encoder-inventory/Cargo.lock
       - name: Audit (test-contracts)
         run: cargo audit
         working-directory: ./test-contracts
