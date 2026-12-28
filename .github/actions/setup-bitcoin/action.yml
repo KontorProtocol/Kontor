@@ -1,5 +1,5 @@
 name: Set up Bitcoin Core
-description: Verify and install the Kontor Bitcoin Core v31.1 release for this runner.
+description: Verify and install the Kontor Bitcoin Core v32.1 release for this runner.
 runs:
   using: composite
   steps:
