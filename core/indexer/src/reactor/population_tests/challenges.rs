@@ -4,13 +4,10 @@ use anyhow::{Context, Result, anyhow, ensure};
 use bitcoin::BlockHash;
 use bitcoin::hashes::Hash;
 use hkdf::Hkdf;
-use indexer_types::ResultRow;
 use sha2::Sha256;
 use stdlib::KeyPath;
 
-use super::super::super::storage::Population;
-use super::super::super::storage::{cursor, stored};
-use super::super::accounting::lifecycle_value;
+use super::storage::{Population, cursor, stored};
 use crate::runtime::filestorage::{address, api};
 use crate::runtime::wit::{FileDescriptor, Signer};
 use crate::runtime::{Decimal, RawFileDescriptor, Runtime};
@@ -26,7 +23,7 @@ struct Agreement {
 }
 
 #[derive(Clone)]
-pub(super) struct Challenges {
+struct Challenges {
     order: Vec<String>,
     agreements: BTreeMap<String, Agreement>,
     expected: BTreeMap<String, api::ChallengeData>,
@@ -70,7 +67,7 @@ fn same(left: &api::ChallengeData, right: &api::ChallengeData) -> bool {
 }
 
 impl Challenges {
-    pub(super) async fn capture(runtime: &mut Runtime) -> Result<Self> {
+    async fn capture(runtime: &mut Runtime) -> Result<Self> {
         let contract = runtime
             .storage
             .contract_id(&address())
@@ -295,31 +292,6 @@ impl Challenges {
             );
         }
         Ok(())
-    }
-
-    pub(super) async fn check_next(
-        &self,
-        runtime: &mut Runtime,
-        rows: &[ResultRow],
-        height: u64,
-        hash: BlockHash,
-    ) -> Result<Self> {
-        let (next, created) = self.advance(height, hash)?;
-        let returned = api::wave::generate_challenges_for_block_parse_return_expr(lifecycle_value(
-            rows,
-            &address(),
-            "generate-challenges-for-block",
-        )?);
-        ensure!(
-            returned.len() == created.len()
-                && returned
-                    .iter()
-                    .zip(&created)
-                    .all(|(actual, expected)| same(actual, expected)),
-            "challenge lifecycle omitted or changed selected files"
-        );
-        next.check_state(runtime).await?;
-        Ok(next)
     }
 }
 

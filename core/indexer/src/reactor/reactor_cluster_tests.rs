@@ -28,7 +28,7 @@ use tracing::{Instrument, info, info_span};
 
 use crate::bitcoin_follower::event::{BlockEvent, MempoolEvent};
 use crate::config::DEFAULT_VIEW_GAS_LIMIT;
-use crate::consensus::finality_types::{DecidedBatch, FinalityEvent, StateEvent};
+use crate::consensus::finality_types::{DecidedBatch, FinalityEvent, StateEvent, deadline_for};
 use crate::consensus::signing::PrivateKey;
 use crate::consensus::{Genesis, Height};
 use crate::database::receipt_stream::{recovery_boundary, stream_state};
@@ -44,6 +44,7 @@ use crate::reactor::consensus_state::{ConsensusState, ObservationChannels, certi
 use crate::reactor::engine::NodeCoordinator;
 use crate::reactor::engine::{self, EngineConfig, ValidatorStart};
 use crate::reactor::execution::ExecutionContext;
+use crate::reactor::finality_observer::FinalityObserver;
 use crate::reactor::lite_executor::{
     LiteExecutor, ValidationProbe, ValidationRequest, shared_session_factory,
 };
@@ -1163,6 +1164,70 @@ async fn prod_reactor_happy_path_finalization() -> Result<()> {
     );
 
     cluster.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn reloaded_observer_matches_live_finality_at_the_deadline() -> Result<()> {
+    for confirmed in [false, true] {
+        let mut cluster = ReactorCluster::start(3).await?;
+        let timeout = Duration::from_secs(60);
+        cluster.mine_empty_and_send();
+        cluster.wait_for_block(1, timeout).await;
+        let batch = cluster.order_snapshot_batch(&mut Vec::new(), 1).await;
+        let deadline = deadline_for(1);
+        let txid: Txid = batch.txids[0].parse()?;
+        if confirmed {
+            cluster.mine_and_send(&[txid]);
+        } else {
+            cluster.mine_empty_and_send();
+        }
+        cluster.wait_for_block(2, timeout).await;
+        for height in 3..deadline {
+            cluster.mine_empty_and_send();
+            cluster.wait_for_block(height, timeout).await;
+        }
+        let conn = cluster.node_conn(0);
+        let mut observer = FinalityObserver::default();
+        observer.reload(conn, deadline - 1).await?;
+        assert_eq!(observer.tracked().len(), 1);
+        assert!(observer.check(conn, deadline - 1).await?.is_empty());
+        // The deadline block will be empty. Predict the verdict from the
+        // existing confirmations, then compare with the live cluster below.
+        observer.reload(conn, deadline).await?;
+        assert_eq!(observer.tracked().len(), 1);
+        let pending = &observer.tracked()[0];
+        assert_eq!(pending.consensus_height, batch.consensus_height);
+        assert_eq!(pending.txids, vec![txid]);
+        assert_eq!(pending.deadline, deadline);
+        let verdict = observer.check(conn, deadline).await?;
+        assert_eq!(verdict.len(), 1);
+        assert!(observer.check(conn, deadline).await?.is_empty());
+        if confirmed {
+            assert!(matches!(
+                &verdict[0],
+                FinalityEvent::BatchFinalized {
+                    anchor_height: 1,
+                    ..
+                }
+            ));
+            observer.reload(conn, deadline + 1).await?;
+            assert!(observer.tracked().is_empty());
+        } else {
+            assert!(
+                matches!(&verdict[0], FinalityEvent::Rollback {from_anchor: 1, missing, ..} if missing.len() == 1 && missing[0].txids == [txid])
+            );
+        }
+        cluster.mine_empty_and_send();
+        let events = cluster
+            .wait_for_finality_event_matching(|event| event == &verdict[0], timeout)
+            .await;
+        assert!(
+            events.contains(&verdict[0]),
+            "expected {verdict:?}, got {events:?}"
+        );
+        cluster.shutdown().await;
+    }
     Ok(())
 }
 

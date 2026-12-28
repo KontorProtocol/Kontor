@@ -4,19 +4,119 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use bitcoin::Network;
+use indexer_types::{
+    BuildProvenance, CommitId, ContractAddress, Forge, OpStatus, Platform, ResultRow, Source,
+};
 use libsql::{Builder, Connection, params};
+use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
 use tempfile::{NamedTempFile, TempDir};
 
+use crate::built_info::GIT_COMMIT_HASH;
+use crate::database::queries::get_results_paginated;
+use crate::database::types::{OrderDirection, ResultQuery};
 use crate::runtime::token::api as token;
 use crate::runtime::wit::Signer;
 use crate::runtime::wit::kontor::built_in::context::HolderRef;
 use crate::runtime::{ComponentCache, Decimal, Runtime, Storage};
 use crate::test_utils::{open_test_db, test_runtime};
 
-mod smoke;
+mod challenges;
+mod files;
+mod mixed;
+mod pagination;
 mod storage;
 mod validators;
+
+const ANCHOR_HEIGHT: u64 = 101;
+const GAS_LIMIT: u64 = 100_000;
+
+fn test_provenance() -> Result<BuildProvenance> {
+    let build: JsonValue = serde_json::from_str(include_str!(
+        "../../../../test-contracts/binaries/build.json"
+    ))?;
+    let mut commit = [0; 20];
+    hex::decode_to_slice(
+        GIT_COMMIT_HASH.context("missing source revision")?,
+        &mut commit,
+    )?;
+    Ok(BuildProvenance {
+        source: Source {
+            forge: Forge::GitHub,
+            owner: "KontorProtocol".into(),
+            repo: "Kontor".into(),
+            commit: CommitId::Sha1(commit),
+        },
+        image: build["image"]
+            .as_str()
+            .context("missing build image")?
+            .into(),
+        platform: Platform::parse(
+            build["platform"]
+                .as_str()
+                .context("missing build platform")?,
+        )?,
+    })
+}
+
+async fn receipts(conn: &Connection, height: u64) -> Result<Vec<ResultRow>> {
+    let mut result = Vec::new();
+    let mut cursor = None;
+    loop {
+        let (rows, _) = get_results_paginated(
+            conn,
+            ResultQuery {
+                cursor,
+                offset: None,
+                limit: Some(1000),
+                count: false,
+                order: OrderDirection::Asc,
+                height: Some(height),
+                start_height: None,
+                contract: None,
+                func: None,
+                signer_id: None,
+            },
+        )
+        .await?;
+        if rows.is_empty() {
+            break;
+        }
+        cursor = rows.last().map(|r| r.id);
+        result.extend(rows.into_iter().map(ResultRow::from));
+    }
+    let count: u64 = conn
+        .query(
+            "SELECT count(*) FROM contract_results WHERE height = ?",
+            params![height],
+        )
+        .await?
+        .next()
+        .await?
+        .context("receipt count")?
+        .get(0)?;
+    ensure!(count == result.len() as u64, "public receipt join hid rows");
+    Ok(result)
+}
+
+fn lifecycle_value<'a>(
+    rows: &'a [ResultRow],
+    address: &ContractAddress,
+    name: &str,
+) -> Result<&'a str> {
+    let matching: Vec<_> = rows
+        .iter()
+        .filter(|row| row.txid.is_none() && row.contract == address.to_string() && row.func == name)
+        .collect();
+    ensure!(
+        matching.len() == 1 && matching[0].status == OpStatus::Ok,
+        "missing, duplicate or failed lifecycle receipt: {name}"
+    );
+    matching[0]
+        .value
+        .as_deref()
+        .context("missing lifecycle return value")
+}
 
 struct Snapshot {
     path: PathBuf,

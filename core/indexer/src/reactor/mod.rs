@@ -29,6 +29,8 @@ mod mempool_tests;
 pub(crate) mod message;
 #[cfg(test)]
 pub mod mock_bitcoin;
+#[cfg(test)]
+mod population_tests;
 mod proposal_builder;
 #[cfg(test)]
 mod pruning_tests;
@@ -52,8 +54,6 @@ mod upgrade_control_tests;
 #[cfg(all(kontor_managed, feature = "protocol-qualification"))]
 pub(crate) mod upgrade_qualification;
 mod upgrades;
-#[cfg(test)]
-mod workload_tests;
 
 #[cfg(kontor_consensus_runtime)]
 use self::engine::NodeCoordinator;
@@ -85,8 +85,6 @@ use tracing::{debug, info, warn};
 
 use crate::bitcoin_client::Client;
 use crate::consensus::Ctx;
-#[cfg(test)]
-use crate::database::canonical_history;
 use crate::database::certified_history;
 use crate::metrics::{PENDING_BLOCKS, Telemetry};
 use crate::protocol::coordinator::bootstrap;
@@ -99,10 +97,10 @@ use crate::protocol::coordinator::selection::{
 };
 #[cfg(test)]
 use crate::protocol::v1::committee::stake_to_voting_power;
+#[cfg(test)]
+use crate::runtime::Runtime;
 use crate::runtime::ownership::OwnerService;
 use crate::runtime::pool::LinkedSession;
-#[cfg(test)]
-use crate::runtime::{ComponentCache, Runtime, Storage};
 use crate::stopper::ShutdownSignal;
 use crate::upgrade_control::{PendingControl, UpgradeSubmission};
 use crate::{
@@ -194,48 +192,6 @@ pub(crate) struct Reactor<E: Executor> {
 }
 
 impl<E: Executor> Reactor<E> {
-    #[allow(clippy::too_many_arguments)]
-    #[cfg(test)]
-    pub(crate) fn new(
-        executor: E,
-        runtime: Runtime,
-        owner_service: OwnerService,
-        block_rx: Receiver<BlockEvent>,
-        mempool_rx: Receiver<MempoolEvent>,
-        shutdown: ShutdownSignal,
-        ready_tx: Option<oneshot::Sender<bool>>,
-        event_tx: Option<mpsc::Sender<Event>>,
-        simulate_rx: Option<Receiver<Simulation>>,
-        consensus: consensus_state::ConsensusState,
-        prune: PruneConfig,
-        last_height: u64,
-        last_hash: Option<BlockHash>,
-        consensus_listen_addr: tokio::sync::watch::Sender<Option<String>>,
-    ) -> Self {
-        let network = runtime.network;
-        let session = LinkedSession::new(
-            runtime.get_storage_conn(),
-            linked::link_runtime(runtime, true),
-        );
-        Self::from_session(
-            executor,
-            session,
-            network,
-            owner_service,
-            block_rx,
-            mempool_rx,
-            shutdown,
-            ready_tx,
-            event_tx,
-            simulate_rx,
-            consensus,
-            prune,
-            last_height,
-            last_hash,
-            consensus_listen_addr,
-        )
-    }
-
     #[allow(clippy::too_many_arguments)]
     #[cfg(test)]
     pub(crate) fn from_session(
@@ -830,57 +786,6 @@ async fn prepare_executor_startup(
     Ok((last_height, last_hash))
 }
 
-#[cfg(test)]
-async fn create_uninitialized_runtime_executor(
-    starting_block_height: u64,
-    writer: &database::Writer,
-    owner_service: &OwnerService,
-    bitcoin_client: Client,
-    network: Network,
-) -> Result<(executor::RuntimeExecutor, Runtime, u64, Option<BlockHash>)> {
-    let (last_height, last_hash) = prepare_executor_startup(starting_block_height, writer).await?;
-    let storage = Storage::builder()
-        .height(0)
-        .conn(writer.connection())
-        .build();
-    let mut runtime = Runtime::new(ComponentCache::new(), storage)
-        .await
-        .context("Failed to initialize runtime")?;
-    owner_service.apply_startup_compile_gate(&mut runtime);
-    runtime.network = network;
-    Ok((
-        executor::RuntimeExecutor::new(bitcoin_client),
-        runtime,
-        last_height,
-        last_hash,
-    ))
-}
-
-#[cfg(test)]
-pub(crate) async fn create_runtime_executor(
-    starting_block_height: u64,
-    writer: &database::Writer,
-    owner_service: &OwnerService,
-    bitcoin_client: Client,
-    genesis: &GenesisParameters,
-    network: Network,
-) -> Result<(executor::RuntimeExecutor, Runtime, u64, Option<BlockHash>)> {
-    let (exec, mut runtime, height, hash) = create_uninitialized_runtime_executor(
-        starting_block_height,
-        writer,
-        owner_service,
-        bitcoin_client,
-        network,
-    )
-    .await?;
-    runtime
-        .publish_native_contracts_owned(genesis, owner_service)
-        .await?;
-    // Compatibility fixtures bypass the coordinator's genesis journal.
-    canonical_history::initialize(&runtime.storage.conn).await?;
-    Ok((exec, runtime, height, hash))
-}
-
 pub(crate) async fn create_executor_session(
     starting_block_height: u64,
     writer: &database::Writer,
@@ -924,31 +829,6 @@ pub(crate) async fn create_executor_session(
     }
     bootstrap::complete(owner_service, &session, network, &baseline).await?;
     Ok((exec, session, height, hash))
-}
-
-#[cfg(test)]
-pub(crate) async fn start_consensus(
-    engine_config: engine::EngineConfig,
-    runtime: &mut Runtime,
-    observation_channels: Option<consensus_state::ObservationChannels>,
-    timeouts: Option<LinearTimeouts>,
-    last_block_height: u64,
-    mempool_fee_index: mempool_fee_index::MempoolFeeIndex,
-) -> Result<consensus_state::ConsensusState> {
-    let genesis = build_genesis_from_staking(runtime)
-        .await
-        .context("Failed to build genesis from staking contract")?;
-
-    consensus_from_engine(
-        engine::start(engine_config).await?.into(),
-        runtime.get_storage_conn(),
-        genesis,
-        observation_channels,
-        timeouts,
-        last_block_height,
-        mempool_fee_index,
-    )
-    .await
 }
 
 async fn start_linked_consensus(

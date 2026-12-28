@@ -114,11 +114,6 @@ impl ObservationChannels {
             finality: FinalityObserver::default(),
         }
     }
-
-    #[cfg(test)]
-    pub(super) fn tracked_finality(&self) -> &[UnfinalizedBatch] {
-        self.finality.tracked()
-    }
 }
 
 /// Authenticate a reassembled proposal: its `Init` proposer must be

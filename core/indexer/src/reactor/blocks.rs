@@ -431,7 +431,7 @@ impl<E: Executor> Reactor<E> {
         }
     }
 
-    #[cfg(any(test, feature = "protocol-qualification"))]
+    #[cfg(feature = "protocol-qualification")]
     pub(super) async fn handle_block(
         &mut self,
         block: impl Into<BlockInput>,
@@ -506,14 +506,6 @@ impl<E: Executor> Reactor<E> {
 
     pub(super) async fn simulate_raw(&mut self, raw: Vec<u8>) -> Result<SimulationOutcome> {
         self.execution.simulate_raw(raw).await
-    }
-
-    #[cfg(test)]
-    pub(super) async fn simulate(
-        &mut self,
-        tx: indexer_types::Transaction,
-    ) -> Result<Vec<OpWithResult>> {
-        self.execution.simulate(tx).await
     }
 
     /// Prune finalized, superseded `contract_state` versions below the finality

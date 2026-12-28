@@ -103,6 +103,20 @@ Contract tests retain their shared regtest network and process-wide engines.
 The intentionally isolated file-storage and lifecycle tests remain isolated.
 Tests are not sharded into additional processes or networks.
 
+### Future storage calibration
+
+For Phase 5, extend the existing [`RegTesterCluster`](../core/indexer/src/reg_tester.rs)
+with a storage workload. It already runs real validators and Bitcoin Core.
+Vary the storage population and submit transactions on a schedule independent
+of completion. Measure confirmation latency, memory use and the time to
+clear a backlog after a node restart.
+Check that nodes agree on a checkpoint at the same height after catch-up.
+
+Record the workload, hardware and effective network settings with the results.
+In particular, regtest samples 8 positions per storage proof and production
+samples 100. Use production settings for capacity estimates. Keep a small
+cluster smoke test in CI and run the larger measurements on demand.
+
 ## Caches
 
 - Tooling caches have source-sensitive save keys and compatible dependency

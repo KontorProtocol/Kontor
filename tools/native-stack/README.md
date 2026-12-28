@@ -110,8 +110,7 @@ The retained boundaries are:
   Ignored diagnostics remain manual; their presence is not evidence of execution.
 - `ThreadObservation`, shared by the Linux/macOS diagnostic producers. Retired
   report validators and source-archive CLI plumbing are no longer maintained.
-- The frozen workload fixture/schema/manifest checks below, which have an
-  independent Rust replay caller.
+- The offline checks for archived workload fixtures and manifests described below.
 
 The scope job tests the Rust tooling, including frozen-workload validation,
 through `setup-kontor-tools`. The separate Python controls job is removed.
@@ -137,10 +136,14 @@ KONTOR_SUSPENDED_64_VMMAP=1 \
 Each `/usr/bin/vmmap` call is bounded to 45 seconds; this direct diagnostic has
 no overall driver deadline or certification claim. No CI job runs it.
 
-## Retained frozen workloads
+## Archived workloads
 
-Frozen replay calls `kontor_build::workload::verify` directly. The same Rust
-validator is available from the existing CLI:
+The [S2 in-process workload runner](https://github.com/KontorProtocol/Kontor/tree/26f74ec94ddf5eb3dda8a9e26495eee19d00640c/core/indexer/src/reactor/workload_tests)
+was retired. Its startup fixture bypassed certified history initialization.
+For historical replay, use the revision recorded with the capture. For new
+capacity measurements, see [future storage calibration](../../docs/ci.md#future-storage-calibration).
+
+The CLI can still validate or assemble documents from existing captures:
 
 ```sh
 tools/kontor verify-workload "$PWD/capture/manifest.json" --sha256 <reviewed-sha256>
@@ -155,14 +158,9 @@ file and removes a newly created candidate if verification fails. It does not
 approve a workload or replace replay at the captured source revision. Newly
 assembled JSON can have different key ordering and therefore a new digest;
 existing frozen manifests retain their original bytes and pinned hashes.
-Replay output now reports `document_validator: "kontor-build"` instead of the
-former informational `python_version` field.
 
-The Linux cgroup performance supervisor and Python external Bitcoin, arrival and
-view services were previously retired. Their source and usage are preserved at
-commit `84ac9c7213e5d932951b1a4fc6123da9d5e86f46` under this directory.
-Rust correctness workloads retain frozen-input identities, independent database
-restores, checkpoints, accounting and rollback assertions. Ordinary local runs
-use regtest and in-process arrivals/views. Leave `KONTOR_WORKLOAD_BITCOIN_RPC_URL`,
-`KONTOR_WORKLOAD_ARRIVAL_SOCKET`, `KONTOR_WORKLOAD_VIEW_SOCKET` and
-`KONTOR_WORKLOAD_TRIAL_MEMORY` unset unless deliberately using an external test client.
+Standalone database snapshot, validator and storage tests live in
+[`reactor::population_tests`](../../core/indexer/src/reactor/population_tests.rs).
+They exercise the runtime directly without a Bitcoin replay service.
+The retired Linux cgroup supervisor and Python services are preserved at
+commit `84ac9c7213e5d932951b1a4fc6123da9d5e86f46`.
