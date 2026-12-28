@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths:
+    paths: &inputs
       - "core/kontor-sdk/**"
       - "core/kontor-sdk-native/**"
       # kontor-sdk-wasm (the wit world) and the jco component types are what
@@ -31,26 +31,18 @@ on:
       - "sdk/src/backend/**"
       - "sdk/src/component/**"
       - "sdk/vite.config.ts"
+      - "sdk/package.json"
+      - "sdk/package-lock.json"
+      - "sdk/tsconfig.native.json"
+      - ".github/actions/setup-mobile-toolchain/**"
+      - ".github/actions/verify-mobile-bindings/**"
       - ".github/workflows/mobile.yml"
   pull_request:
     branches: ["**"]
-    paths:
-      - "core/kontor-sdk/**"
-      - "core/kontor-sdk-native/**"
-      - "core/kontor-sdk-wasm/**"
-      - "core/numerics/**"
-      - "core/indexer-types/**"
-      - "core/bls-crypto/**"
-      - "core/vendor/**"
-      - "core/wit-validator/**"
-      - "core/Cargo.toml"
-      - "core/Cargo.lock"
-      - "tools/build.json"
-      - "sdk-native/**"
-      - "sdk/src/backend/**"
-      - "sdk/src/component/**"
-      - "sdk/vite.config.ts"
-      - ".github/workflows/mobile.yml"
+    paths: *inputs
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -118,34 +110,11 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.100.0
-      - name: Add Rust targets
-        run: rustup target add ${{ matrix.targets }}
-      - uses: mozilla-actions/sccache-action@v0.0.11
-      - name: Cache Cargo registry
-        uses: actions/cache@v6
+      - uses: ./.github/actions/setup-mobile-toolchain
+        id: toolchain
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: cargo-registry-mobile-${{ matrix.name }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: cargo-registry-mobile-${{ matrix.name }}-
-      - name: Install cargo-ndk (Android)
-        if: matrix.name == 'android'
-        # Prebuilt binary — `cargo install` would compile it from source
-        # (several minutes) on every run. Pinned to a major: an unpinned
-        # cargo-ndk major already broke this pipeline once (v4 dropping
-        # --no-strip, see build-mobile.sh).
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-ndk@4
-      - name: Setup Android NDK
-        if: matrix.name == 'android'
-        uses: nttld/setup-ndk@v1
-        id: ndk
-        with:
-          ndk-version: r30
+          platform: ${{ matrix.name }}
+          targets: ${{ matrix.targets }}
       # `--profile mobile` everywhere below: the profile the shipped
       # binaries use (core/Cargo.toml), so this job verifies the artifact
       # that ships and its compilation is sccache-shareable with the
@@ -163,7 +132,7 @@ jobs:
         if: matrix.name == 'android'
         working-directory: ./core
         env:
-          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          ANDROID_NDK_HOME: ${{ steps.toolchain.outputs.ndk-path }}
         # Plain `cargo build` can't cross-compile for Android: neither cargo
         # nor cc-rs read ANDROID_NDK_HOME, so blst/psm's C sources have no
         # compiler and the link has no NDK linker. cargo-ndk wires the NDK
@@ -194,69 +163,16 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
-      - name: Read pinned Node version
-        id: sdk-node
-        run: echo "version=$(jq -r .node.version tools/build.json)" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-node@v7
+      - uses: ./.github/actions/setup-mobile-toolchain
+        id: toolchain
         with:
-          node-version: ${{ steps.sdk-node.outputs.version }}
-      - uses: dtolnay/rust-toolchain@1.100.0
-      - uses: mozilla-actions/sccache-action@v0.0.11
-      - name: Cache Cargo registry
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: cargo-registry-mobile-${{ matrix.name }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: cargo-registry-mobile-${{ matrix.name }}-
-      # `uniffi-bindgen-react-native` (the `ubrn` CLI) is an npm package, not a
-      # cargo crate — it is pulled by `npm ci` in ./sdk-native below and
-      # its version is pinned in lockstep with core/kontor-sdk-native's `uniffi`.
-      - name: Install cargo-ndk (Android)
-        if: matrix.name == 'android'
-        # Pinned to a major — see the rust-mobile job.
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-ndk@4
-      - name: Setup Android NDK
-        if: matrix.name == 'android'
-        uses: nttld/setup-ndk@v1
-        id: ndk
-        with:
-          ndk-version: r30
-      - name: Install sdk-native deps
-        run: npm ci
-        working-directory: ./sdk-native
-      - name: Generate bindings
-        run: npm run ubrn:generate
-        working-directory: ./sdk-native
-      # The generated bindings are committed (the published package ships
-      # them); fail if the checked-in copies drifted from the generator's
-      # output for the current Rust surface. `git add -N` first so files
-      # the generator newly emits (untracked, hence invisible to plain
-      # `git diff`) also fail the gate.
-      - name: Assert committed bindings match the generator output
-        run: |
-          git add -N sdk-native/src/generated sdk-native/cpp
-          git diff --exit-code -- sdk-native/src/generated sdk-native/cpp
-      - name: Type-check @kontor/sdk-native against generated bindings
-        run: npm run typecheck
-        working-directory: ./sdk-native
-      # Verify the native backend adapter conforms to KontorBackend against
-      # the freshly-generated @kontor/sdk-native wrapper (the
-      # `const _conforms: KontorBackend = native` assertion). tsconfig.native
-      # maps @kontor/sdk-native → ../sdk-native/src/index.ts.
-      - name: Type-check SDK native backend (KontorBackend conformance)
-        run: |
-          npm ci
-          npx tsc -p tsconfig.native.json
-        working-directory: ./sdk
+          platform: ${{ matrix.name }}
+          setup-node: "true"
+      - uses: ./.github/actions/verify-mobile-bindings
       - name: Build native binaries
         working-directory: ./sdk-native
         env:
-          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          ANDROID_NDK_HOME: ${{ steps.toolchain.outputs.ndk-path }}
           CARGO_TARGET_DIR: ${{ runner.temp }}/mobile-target
         run: ./build-mobile.sh --skip-generate ${{ matrix.name }}
       # Surface the shipped artifact sizes (the Android .so sizes can't be
