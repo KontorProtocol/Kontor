@@ -15,7 +15,7 @@ impl<E: Executor> Reactor<E> {
         self.validation_jobs.clear();
         self.proposal_builder.reset();
         self.mempool_preparation = None;
-        self.consensus.mempool.candidates.clear();
+        self.consensus.mempool.clear_recognition();
         let selection = self
             .execution
             .select_executor(ApplicationPosition::Preparation {
