@@ -152,8 +152,12 @@ async fn restore_linked<T>(
     let (session, stateful) = match authority {
         RootAuthority::LinkedPooled(object) => (object.session_mut(), false),
         RootAuthority::LinkedStateful(session) => (session, true),
+        #[cfg(all(test, not(kontor_node)))]
+        RootAuthority::Pooled(_) => {
+            return Err(anyhow!("linked restoration received a legacy authority"));
+        }
         #[cfg(not(kontor_node))]
-        RootAuthority::Pooled(_) | RootAuthority::Stateful(_) => {
+        RootAuthority::Stateful(_) => {
             return Err(anyhow!("linked restoration received a legacy authority"));
         }
     };

@@ -6,6 +6,7 @@ use anyhow::{Result, ensure};
 use futures_util::future::BoxFuture;
 use tokio::sync::Notify;
 
+#[cfg(test)]
 use super::LinkedSession;
 #[cfg(not(kontor_node))]
 use super::{OwnerService, RootOutcome, Runtime};
@@ -148,21 +149,17 @@ impl StatefulSession {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone)]
-pub(crate) struct LinkedStatefulSession(Arc<SessionSlot<LinkedSession>>);
+pub(super) struct LinkedStatefulSession(Arc<SessionSlot<LinkedSession>>);
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Exercised by in-tree ownership compatibility tests"
-    )
-)]
+#[cfg(test)]
 pub(super) struct LinkedSessionCheckout {
     session: LinkedStatefulSession,
     pub(super) value: Option<LinkedSession>,
 }
 
+#[cfg(test)]
 impl Drop for LinkedSessionCheckout {
     fn drop(&mut self) {
         if let Some(value) = self.value.take() {
@@ -171,13 +168,7 @@ impl Drop for LinkedSessionCheckout {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Exercised by in-tree ownership compatibility tests"
-    )
-)]
+#[cfg(test)]
 impl LinkedStatefulSession {
     pub(crate) fn new(session: LinkedSession) -> Self {
         Self(Arc::new(SessionSlot::new(

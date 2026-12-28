@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, ensure};
-#[cfg(not(kontor_node))]
+#[cfg(all(test, not(kontor_node)))]
 use deadpool::managed::Object;
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
@@ -36,7 +36,7 @@ use super::invocation::InvocationBudget;
 #[cfg(test)]
 use super::invocation::InvocationStore;
 use super::pool::LinkedSession;
-#[cfg(not(kontor_node))]
+#[cfg(all(test, not(kontor_node)))]
 use super::pool::Manager;
 #[cfg(test)]
 use super::storage::BlockingGate;
@@ -49,6 +49,7 @@ mod admission;
 mod blocking;
 mod leases;
 pub(crate) mod read_snapshot;
+#[cfg(any(test, not(kontor_node)))]
 mod sessions;
 mod settlement;
 
@@ -58,7 +59,8 @@ use leases::CanonicalRequests;
 #[cfg(not(kontor_node))]
 pub(crate) use leases::CanonicalRootLease;
 pub(crate) use leases::{DrainedCanonicalRoot, LinkedCanonicalRootLease, OwnedRootHandle};
-pub(crate) use sessions::LinkedStatefulSession;
+#[cfg(test)]
+use sessions::LinkedStatefulSession;
 #[cfg(not(kontor_node))]
 pub(crate) use sessions::{OwnedRuntimeSession, StatefulSession};
 #[cfg(test)]
@@ -191,15 +193,15 @@ struct Admission {
     child_alive: Arc<AtomicBool>,
 }
 
+#[cfg_attr(
+    all(not(test), not(kontor_node)),
+    allow(
+        clippy::large_enum_variant,
+        reason = "Each heap-allocated RootKeeper holds one authority. Boxing the legacy runtime adds a second allocation per root."
+    )
+)]
 enum RootAuthority {
-    #[cfg(not(kontor_node))]
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Exercised by in-tree ownership compatibility tests"
-        )
-    )]
+    #[cfg(all(test, not(kontor_node)))]
     Pooled(Object<Manager>),
     #[cfg(not(kontor_node))]
     Stateful(Runtime),
@@ -213,6 +215,7 @@ impl Deref for RootAuthority {
 
     fn deref(&self) -> &Self::Target {
         match self {
+            #[cfg(test)]
             Self::Pooled(object) => object,
             Self::Stateful(runtime) => runtime,
             Self::LinkedPooled(_) | Self::LinkedStateful(_) => {
@@ -226,6 +229,7 @@ impl Deref for RootAuthority {
 impl DerefMut for RootAuthority {
     fn deref_mut(&mut self) -> &mut Self::Target {
         match self {
+            #[cfg(test)]
             Self::Pooled(object) => object,
             Self::Stateful(runtime) => runtime,
             Self::LinkedPooled(_) | Self::LinkedStateful(_) => {
@@ -250,14 +254,7 @@ struct RootKeeper {
 }
 
 impl RootKeeper {
-    #[cfg(not(kontor_node))]
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Exercised by in-tree ownership compatibility tests"
-        )
-    )]
+    #[cfg(all(test, not(kontor_node)))]
     fn new(id: RootId, authority: Object<Manager>, capacity: OwnedSemaphorePermit) -> Self {
         Self::with_authority(id, RootAuthority::Pooled(authority), capacity)
     }
@@ -363,8 +360,12 @@ impl RootKeeper {
         let session = match authority.as_ref().expect("root authority retained") {
             RootAuthority::LinkedPooled(object) => object.session(),
             RootAuthority::LinkedStateful(session) => session,
+            #[cfg(all(test, not(kontor_node)))]
+            RootAuthority::Pooled(_) => {
+                return Err(anyhow!("linked hooks require a linked session"));
+            }
             #[cfg(not(kontor_node))]
-            RootAuthority::Pooled(_) | RootAuthority::Stateful(_) => {
+            RootAuthority::Stateful(_) => {
                 return Err(anyhow!("linked hooks require a linked session"));
             }
         };
@@ -387,10 +388,10 @@ impl RootKeeper {
         let owner = match authority.as_ref().expect("root authority retained") {
             RootAuthority::LinkedPooled(object) => object.session().executor.owner.clone(),
             RootAuthority::LinkedStateful(session) => session.executor.owner.clone(),
+            #[cfg(all(test, not(kontor_node)))]
+            RootAuthority::Pooled(_) => return Err(anyhow!("root has no linked executor")),
             #[cfg(not(kontor_node))]
-            RootAuthority::Pooled(_) | RootAuthority::Stateful(_) => {
-                return Err(anyhow!("root has no linked executor"));
-            }
+            RootAuthority::Stateful(_) => return Err(anyhow!("root has no linked executor")),
         };
         let hooks = self
             .linked_hooks
@@ -415,7 +416,7 @@ impl Drop for RootKeeper {
             .expect("quarantined root authority retained");
         if self.quiescent.load(Ordering::SeqCst) {
             match object {
-                #[cfg(not(kontor_node))]
+                #[cfg(all(test, not(kontor_node)))]
                 RootAuthority::Pooled(object) => drop(Object::take(object)),
                 #[cfg(not(kontor_node))]
                 RootAuthority::Stateful(runtime) => drop(runtime),
@@ -494,22 +495,17 @@ struct RunningChild {
 enum ReturnTo {
     #[cfg(not(kontor_node))]
     Legacy(StatefulSession),
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Exercised by in-tree ownership compatibility tests"
-        )
-    )]
+    #[cfg(test)]
     Linked(LinkedStatefulSession),
 }
 
 impl ReturnTo {
     fn quarantine(&self) {
-        match self {
+        match *self {
             #[cfg(not(kontor_node))]
-            Self::Legacy(session) => session.quarantine(),
-            Self::Linked(session) => session.quarantine(),
+            Self::Legacy(ref session) => session.quarantine(),
+            #[cfg(test)]
+            Self::Linked(ref session) => session.quarantine(),
         }
     }
 }
@@ -1019,14 +1015,7 @@ impl OwnerService {
         Ok(lease)
     }
 
-    #[cfg(not(kontor_node))]
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Exercised by in-tree ownership compatibility tests"
-        )
-    )]
+    #[cfg(all(test, not(kontor_node)))]
     pub(crate) async fn start_pooled<T, F>(
         &self,
         object: Object<Manager>,
@@ -1043,15 +1032,8 @@ impl OwnerService {
             .await
     }
 
-    #[cfg(not(kontor_node))]
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Exercised by in-tree ownership compatibility tests"
-        )
-    )]
-    pub(crate) async fn start_pooled_reserved<T, F>(
+    #[cfg(all(test, not(kontor_node)))]
+    async fn start_pooled_reserved<T, F>(
         &self,
         object: Object<Manager>,
         capacity: OwnedSemaphorePermit,
@@ -1226,14 +1208,8 @@ impl OwnerService {
         .await
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Exercised by in-tree ownership compatibility tests"
-        )
-    )]
-    pub(crate) async fn start_linked_stateful_reserved(
+    #[cfg(test)]
+    async fn start_linked_stateful_reserved(
         &self,
         session: &LinkedStatefulSession,
         capacity: OwnedSemaphorePermit,
@@ -1801,6 +1777,7 @@ async fn supervise<T, F>(
                 (Some(ReturnTo::Legacy(session)), Some(RootAuthority::Stateful(runtime))) => {
                     session.return_runtime(runtime);
                 }
+                #[cfg(test)]
                 (Some(ReturnTo::Linked(session)), Some(RootAuthority::LinkedStateful(value))) => {
                     session.return_session(value);
                 }
@@ -1829,11 +1806,7 @@ async fn supervise<T, F>(
         Ok(_) | Err(_) => {
             keeper.quarantine();
             if let Some(session) = &return_to {
-                match session {
-                    #[cfg(not(kontor_node))]
-                    ReturnTo::Legacy(session) => session.quarantine(),
-                    ReturnTo::Linked(session) => session.quarantine(),
-                }
+                session.quarantine();
             }
             if let Some(response) = response.take() {
                 let _ = response.send(Err(anyhow!("operation root quarantined")));
