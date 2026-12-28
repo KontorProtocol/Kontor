@@ -31,7 +31,7 @@ use crate::{
     retry::retry_extended,
     runtime::ContractAddress,
 };
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use bitcoin::{
     Address, Amount, BlockHash, Network, OutPoint, TapSighashType, Transaction, TxIn, TxOut, Txid,
     XOnlyPublicKey,
@@ -332,7 +332,12 @@ async fn run_kontor(
         }
     }
 
-    let mut process = cmd.stdout(std::process::Stdio::piped()).spawn()?;
+    // Until startup completes, cancellation or a failed sibling can drop
+    // this handle before the cluster has a chance to run teardown.
+    let mut process = cmd
+        .kill_on_drop(true)
+        .stdout(std::process::Stdio::piped())
+        .spawn()?;
     let stdout = process
         .stdout
         .take()
@@ -1084,33 +1089,44 @@ fn poll_backoff() -> backon::ExponentialBuilder {
         .without_max_times()
 }
 
-macro_rules! poll_nodes {
-    ($self:expr, $timeout:expr, $label:expr, |$node:ident| $check:expr) => {{
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs($timeout);
-        let mut backoff = poll_backoff().build();
-        loop {
-            let mut all_pass = true;
-            for nc in &$self.node_configs {
-                if let Some(cn) = &nc.running {
-                    let $node = &cn.client;
-                    if !$check {
-                        all_pass = false;
-                        break;
-                    }
-                }
-            }
-            if all_pass {
-                break Ok(());
-            }
-            if tokio::time::Instant::now() >= deadline {
-                break Err(anyhow!("Timed out: {}", $label));
-            }
-            match backoff.next() {
-                Some(delay) => tokio::time::sleep(delay).await,
-                None => break Err(anyhow!("Backoff exhausted: {}", $label)),
+async fn poll_nodes(
+    nodes: &[(usize, &KontorClient)],
+    timeout: Duration,
+    label: &str,
+    check: impl AsyncFn(&KontorClient) -> Result<Option<String>>,
+) -> Result<()> {
+    ensure!(!nodes.is_empty(), "no running nodes to check {label}");
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut backoff = poll_backoff().build();
+    loop {
+        let mut lagging = Vec::new();
+        for &(index, client) in nodes {
+            let observation = tokio::time::timeout_at(deadline, check(client))
+                .await
+                .with_context(|| {
+                    format!(
+                        "node {index} did not respond while checking {label} within {timeout:?}"
+                    )
+                })?
+                .with_context(|| format!("node {index} failed while checking {label}"))?;
+            if let Some(detail) = observation {
+                lagging.push(format!("node {index} ({detail})"));
             }
         }
-    }};
+        if lagging.is_empty() {
+            return Ok(());
+        }
+        let delay = backoff.next().context("poll backoff exhausted")?;
+        if tokio::time::timeout_at(deadline, tokio::time::sleep(delay))
+            .await
+            .is_err()
+        {
+            bail!(
+                "timed out after {timeout:?} waiting for {label}: {}",
+                lagging.join(", ")
+            );
+        }
+    }
 }
 
 pub struct NodeConfig {
@@ -1314,23 +1330,32 @@ impl RegTesterCluster {
         // discovering each other. Spawn first, then wait for availability: with
         // the seed already participating they reach quorum together, so each
         // does become available (unlike the lone seed).
-        let spawns = node_configs.iter().skip(1).take(active - 1).map(|nc| {
-            Self::spawn_node(
-                nc,
-                ValidatorStart::Bootstrap,
-                std::slice::from_ref(&seed_addr),
-                &genesis_path,
-                &bitcoin_rpc_url,
-                zmq_port,
-                kontor_bin,
-            )
-        });
-        for (offset, result) in futures_util::future::join_all(spawns)
-            .await
+        let spawns = node_configs
+            .iter()
+            .skip(1)
+            .take(active - 1)
+            .enumerate()
+            .map(|(offset, nc)| {
+                let spawn = Self::spawn_node(
+                    nc,
+                    ValidatorStart::Bootstrap,
+                    std::slice::from_ref(&seed_addr),
+                    &genesis_path,
+                    &bitcoin_rpc_url,
+                    zmq_port,
+                    kontor_bin,
+                );
+                async move {
+                    spawn
+                        .await
+                        .with_context(|| format!("starting node {}", offset + 1))
+                }
+            });
+        for (offset, (child, client, api_port)) in futures_util::future::try_join_all(spawns)
+            .await?
             .into_iter()
             .enumerate()
         {
-            let (child, client, api_port) = result?;
             node_configs[offset + 1].api_port = api_port;
             node_configs[offset + 1].running = Some(ClusterNode { client, child });
         }
@@ -1348,13 +1373,13 @@ impl RegTesterCluster {
         // available together. For a single-node devnet (no followers) this is the
         // only availability barrier — without it, bring-up races ahead of the lone
         // seed and the first `/api` poll 503s.
-        let active_clients: Vec<KontorClient> = node_configs
-            .iter()
-            .take(active)
-            .filter_map(|nc| nc.running.as_ref().map(|cn| cn.client.clone()))
-            .collect();
-        futures_util::future::try_join_all(active_clients.iter().map(Self::wait_for_available))
-            .await?;
+        futures_util::future::try_join_all(node_configs.iter().take(active).enumerate().map(
+            |(index, node)| async move {
+                let running = node.running.as_ref().context("active node missing")?;
+                Self::wait_for_available(index, &running.client).await
+            },
+        ))
+        .await?;
 
         // Start the auto-miner
         let (miner_cmd_tx, mut miner_cmd_rx) = tokio::sync::mpsc::channel::<MinerCmd>(16);
@@ -1446,23 +1471,32 @@ impl RegTesterCluster {
     /// address (the libp2p bind is async, so it lands shortly after the API
     /// comes up). Used to read back the seed's OS-assigned `:0` port.
     async fn wait_for_listen_addr(client: &KontorClient, timeout: Duration) -> Result<String> {
-        let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            // Ungated endpoint — answers as soon as the swarm binds, well before
-            // the node is "available" (which needs quorum, hence the followers
-            // we're about to bootstrap from this very address).
-            if let Ok(status) = client.status().await
-                && let Some(addr) = status.consensus_listen_addr
-            {
-                return Ok(addr);
+        let mut last = String::from("no status response");
+        let poll = async {
+            loop {
+                // The seed needs its followers to reach quorum, so only the
+                // ungated status endpoint can report its address here.
+                last = match client.status().await {
+                    Ok(status) => {
+                        if let Some(addr) = status.consensus_listen_addr {
+                            return addr;
+                        }
+                        format!(
+                            "ready={}, shutting_down={}, failed={}, runtime={:?}",
+                            status.reactor_ready,
+                            status.shutting_down,
+                            status.failed,
+                            status.runtime
+                        )
+                    }
+                    Err(error) => format!("{error:#}"),
+                };
+                tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            if tokio::time::Instant::now() >= deadline {
-                bail!(
-                    "seed node never reported a bound consensus listen address within {timeout:?}"
-                );
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        };
+        tokio::time::timeout(timeout, poll).await.map_err(|_| {
+            anyhow!("seed node never reported a bound consensus listen address within {timeout:?}, last status: {last}")
+        })
     }
 
     /// Spawn a validator node, binding an OS-assigned consensus port
@@ -1503,12 +1537,17 @@ impl RegTesterCluster {
     /// projection + consensus startup can exceed the standard ~25s budget.
     /// `client.index()` errors while the indexer 503s (`require_available`),
     /// so a successful response is the availability signal.
-    async fn wait_for_available(client: &KontorClient) -> Result<()> {
-        retry_extended(async || {
-            let _ = client.index().await?;
-            Ok::<_, anyhow::Error>(())
-        })
+    async fn wait_for_available(index: usize, client: &KontorClient) -> Result<()> {
+        tokio::time::timeout(
+            Duration::from_secs(90),
+            retry_extended(async || {
+                let _ = client.index().await?;
+                Ok::<_, anyhow::Error>(())
+            }),
+        )
         .await
+        .with_context(|| format!("node {index} did not become available within 90s"))?
+        .with_context(|| format!("waiting for node {index} availability"))
     }
 
     /// Bitcoin Core regtest RPC endpoint with the fixed `rpc:rpc`
@@ -1600,7 +1639,9 @@ impl RegTesterCluster {
     /// the seed (node 0) and rediscover the rest of the cluster; node 0 itself
     /// is never restarted (see [`Self::seed_addr`]).
     pub async fn start_node(&mut self, index: usize) -> Result<()> {
+        ensure!(index != 0, "cannot restart the cluster seed");
         let nc = &self.node_configs[index];
+        ensure!(nc.running.is_none(), "node {index} is already running");
         let (child, client, api_port) = Self::spawn_node(
             nc,
             if nc.api_port == 0 {
@@ -1619,7 +1660,7 @@ impl RegTesterCluster {
         .await?;
         // A restart/late-joiner joins an existing quorum, so it does become
         // available.
-        Self::wait_for_available(&client).await?;
+        Self::wait_for_available(index, &client).await?;
         self.node_configs[index].api_port = api_port;
         self.node_configs[index].running = Some(ClusterNode { client, child });
         Ok(())
@@ -1901,6 +1942,14 @@ impl RegTesterCluster {
         let _ = done_rx.await;
     }
 
+    fn running_clients(&self) -> Vec<(usize, &KontorClient)> {
+        self.node_configs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, node)| node.running.as_ref().map(|running| (i, &running.client)))
+            .collect()
+    }
+
     /// Poll all running nodes until a view call satisfies the check function.
     pub async fn poll_all_nodes_view(
         &self,
@@ -1909,12 +1958,19 @@ impl RegTesterCluster {
         timeout_secs: u64,
         check: impl Fn(&str) -> bool,
     ) -> Result<()> {
-        poll_nodes!(self, timeout_secs, expr.to_string(), |node| {
-            matches!(
-                node.view(contract, expr).await?,
-                indexer_types::ViewResult::Ok { value, .. } if check(&value)
-            )
-        })
+        poll_nodes(
+            &self.running_clients(),
+            Duration::from_secs(timeout_secs),
+            expr,
+            async |node| {
+                Ok(match node.view(contract, expr).await? {
+                    ViewResult::Ok { value, .. } if check(&value) => None,
+                    ViewResult::Ok { .. } => Some("unexpected view value".into()),
+                    ViewResult::Err { message } => Some(message),
+                })
+            },
+        )
+        .await
     }
 
     /// Poll all running nodes until they all reach at least the expected height.
@@ -1923,12 +1979,16 @@ impl RegTesterCluster {
         expected_height: u64,
         timeout_secs: u64,
     ) -> Result<()> {
-        poll_nodes!(
-            self,
-            timeout_secs,
-            format!("height >= {expected_height}"),
-            |node| { node.index().await?.height >= expected_height }
+        poll_nodes(
+            &self.running_clients(),
+            Duration::from_secs(timeout_secs),
+            &format!("height >= {expected_height}"),
+            async |node| {
+                let height = node.index().await?.height;
+                Ok((height < expected_height).then(|| format!("height {height}")))
+            },
         )
+        .await
     }
 
     /// Poll all running nodes until they all reach at least the expected consensus height.
@@ -1937,12 +1997,19 @@ impl RegTesterCluster {
         expected: u64,
         timeout_secs: u64,
     ) -> Result<()> {
-        poll_nodes!(
-            self,
-            timeout_secs,
-            format!("consensus_height >= {expected}"),
-            |node| { node.index().await?.consensus_height.unwrap_or(0) >= expected }
+        poll_nodes(
+            &self.running_clients(),
+            Duration::from_secs(timeout_secs),
+            &format!("consensus_height >= {expected}"),
+            async |node| {
+                let height = node.index().await?.consensus_height;
+                Ok(
+                    (height.unwrap_or(0) < expected)
+                        .then(|| format!("consensus_height {height:?}")),
+                )
+            },
         )
+        .await
     }
 
     /// Assert all running nodes agree on state, by comparing each node's checkpoint
@@ -2007,10 +2074,95 @@ impl Drop for RegTesterCluster {
 mod tests {
     use std::{
         io::{Error, ErrorKind},
-        os::unix::fs::symlink,
+        os::unix::fs::{PermissionsExt, symlink},
+        time::Duration,
     };
 
-    use super::{Result, TempDir, create_bitcoin_conf};
+    use tokio::{
+        fs,
+        net::TcpListener,
+        time::{sleep, timeout},
+    };
+
+    use super::{
+        KontorClient, RegTesterCluster, Result, TempDir, create_bitcoin_conf, poll_nodes,
+        run_kontor,
+    };
+
+    #[tokio::test]
+    async fn cancelled_startup_stops_the_node_before_it_reports_a_port() -> Result<()> {
+        let dir = TempDir::new()?;
+        let script = dir.path().join("node");
+        let pid_file = dir.path().join("node.pid");
+        fs::write(
+            &script,
+            r#"#!/bin/sh
+echo $$ > "$0.pid"
+exec sleep 15
+"#,
+        )
+        .await?;
+        let mut permissions = fs::metadata(&script).await?.permissions();
+        permissions.set_mode(0o700);
+        fs::set_permissions(&script, permissions).await?;
+        let pid = {
+            let startup = run_kontor(dir.path(), "unused", 0, None, &script);
+            tokio::select! {
+                result = startup => panic!("unexpected startup result: {result:?}"),
+                pid = timeout(Duration::from_secs(5), async {
+                    loop {
+                        if let Ok(text) = fs::read_to_string(&pid_file).await
+                            && let Ok(pid) = text.trim().parse::<u32>()
+                        {
+                            break pid;
+                        }
+                        sleep(Duration::from_millis(10)).await;
+                    }
+                }) => pid?,
+            }
+        };
+        timeout(Duration::from_secs(3), async {
+            while fs::try_exists(format!("/proc/{pid}")).await.unwrap() {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("node survived cancellation");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn timeout_names_lagging_nodes_by_cluster_index() -> Result<()> {
+        let client = KontorClient::new("http://localhost")?;
+        let err = poll_nodes(
+            &[(3, &client), (5, &client)],
+            Duration::from_millis(10),
+            "height >= 8",
+            async |_| Ok(Some("height 7".into())),
+        )
+        .await
+        .unwrap_err();
+        let message = err.to_string();
+        assert!(
+            message.contains("node 3 (height 7), node 5 (height 7)"),
+            "{err}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn seed_deadline_covers_a_stalled_status_request() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let client = KontorClient::new(format!("http://{}", listener.local_addr()?))?;
+        let err = timeout(
+            Duration::from_secs(2),
+            RegTesterCluster::wait_for_listen_addr(&client, Duration::from_millis(100)),
+        )
+        .await?
+        .unwrap_err();
+        assert!(err.to_string().contains("no status response"), "{err}");
+        Ok(())
+    }
 
     #[tokio::test]
     async fn bitcoin_config_write_errors_surface_before_spawn() -> Result<()> {
