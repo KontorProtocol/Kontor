@@ -27,7 +27,7 @@ struct Rewards {
 }
 
 async fn snapshot(cluster: &mut ReactorCluster, node: usize, height: u64) -> Result<Rewards> {
-    let source = cluster.node_conn(0).await.clone();
+    let source = cluster.node_conn(0).clone();
     let required_closure = certified_history::frontier(&source)
         .await?
         .authenticated_height;
@@ -99,7 +99,6 @@ async fn snapshot(cluster: &mut ReactorCluster, node: usize, height: u64) -> Res
 #[tokio::test]
 async fn prod_reactor_ordering_rewards_survive_rollback_restart_and_late_join() -> Result<()> {
     let mut cluster = ReactorCluster::start_with(4, 3).await?;
-    cluster.wait_for_ready().await;
     cluster.mine_empty_and_send();
     let block = cluster.wait_for_block(1, Duration::from_secs(60)).await;
     ReactorCluster::assert_checkpoints_match(&block, 1, 3);
@@ -134,7 +133,7 @@ async fn prod_reactor_ordering_rewards_survive_rollback_restart_and_late_join() 
     let second = snapshot(&mut cluster, 0, 2).await?;
     cluster.replace_after(1).await;
     assert_eq!(snapshot(&mut cluster, 0, 2).await?, second);
-    cluster.restart_node(1).await;
+    cluster.restart_node(1).await?;
     assert_eq!(snapshot(&mut cluster, 1, 2).await?, second);
     assert_eq!(cluster.add_node().await?, 3);
     for event in cluster.mock_bitcoin().get_all_block_events() {

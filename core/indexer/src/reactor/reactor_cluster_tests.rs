@@ -8,16 +8,19 @@ mod startup_recovery_tests;
 use startup_recovery_tests::StartupFaults;
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::stopper::{Shutdown, ShutdownSignal};
-use anyhow::{Result, anyhow};
-use bitcoin::Transaction as BitcoinTransaction;
+use crate::stopper::Shutdown;
+use anyhow::{Context, Result, anyhow, ensure};
 use bitcoin::consensus::serialize;
+use bitcoin::{Transaction as BitcoinTransaction, Txid};
+use futures_util::future::try_join_all;
+use libsql::{Builder, Connection};
 use tokio::runtime::Handle;
-use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinSet, spawn_blocking};
 use tokio::time::timeout;
 use tracing::{Instrument, info, info_span};
@@ -37,12 +40,16 @@ use crate::reactor::certified_fixture;
 use crate::reactor::consensus_state::{ConsensusState, ObservationChannels, certified_startup};
 use crate::reactor::engine::{self, EngineConfig};
 use crate::reactor::execution::ExecutionContext;
-use crate::reactor::lite_executor::{LiteExecutor, shared_session_factory};
+use crate::reactor::lite_executor::{
+    LiteExecutor, ValidationProbe, ValidationRequest, shared_session_factory,
+};
+use crate::reactor::mempool_fee_index::MempoolFeeIndex;
 use crate::reactor::mock_bitcoin::MockBitcoin;
 use crate::reactor::{Reactor, Simulation};
-use crate::runtime::GenesisValidator;
 use crate::runtime::ownership::adapter::SessionFactory;
 use crate::runtime::ownership::{AsyncGate, OwnerService};
+use crate::runtime::{Decimal, GenesisValidator};
+use crate::test_utils::new_test_db_dir;
 use bitcoin::Network;
 use bitcoin::secp256k1::{Keypair, Secp256k1, SecretKey};
 use indexer_types::Event;
@@ -105,34 +112,61 @@ fn counter_setup_transaction() -> Result<BitcoinTransaction> {
 async fn wait_matching<T>(
     rx: &mut mpsc::Receiver<T>,
     pred: impl Fn(&T) -> bool,
-    n: usize,
     timeout: Duration,
 ) -> Vec<T> {
     let mut events = Vec::new();
-    let mut matched = 0;
     let deadline = tokio::time::sleep(timeout);
     tokio::pin!(deadline);
     loop {
-        if matched >= n {
-            break;
-        }
         tokio::select! {
             _ = &mut deadline => break,
             Some(event) = rx.recv() => {
-                if pred(&event) { matched += 1; }
+                let matched = pred(&event);
                 events.push(event);
+                if matched { break; }
             }
         }
     }
     events
 }
 
-#[allow(dead_code)]
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(120);
+
+struct NodeStartup {
+    index: usize,
+    ready: oneshot::Receiver<Result<Connection>>,
+    seed: Option<watch::Receiver<Option<String>>>,
+}
+
+impl NodeStartup {
+    async fn wait(self, limit: Duration) -> Result<(usize, Connection, Option<String>)> {
+        let i = self.index;
+        let startup = async {
+            let conn = self
+                .ready
+                .await
+                .context("task exited before reporting readiness")??;
+            let address = if let Some(mut seed) = self.seed {
+                let address = seed
+                    .wait_for(Option::is_some)
+                    .await
+                    .context("reactor stopped before reporting a listen address")?;
+                address.clone()
+            } else {
+                None
+            };
+            Ok((i, conn, address))
+        };
+        timeout(limit, startup)
+            .await
+            .context("startup timed out")
+            .and_then(|result| result)
+            .with_context(|| format!("node {i} startup failed"))
+    }
+}
+
 struct ReactorCluster {
-    /// Per-node storage connections, resolved lazily from `conn_rxs` on first use.
-    /// A node that has not been started yet has neither.
-    conns: Vec<Option<libsql::Connection>>,
-    conn_rxs: Vec<Option<oneshot::Receiver<libsql::Connection>>>,
+    conns: Vec<Option<Connection>>,
     /// Each node's data directory, owned HERE so it survives the node's task and a
     /// restart can reopen it.
     node_dirs: Vec<(tempfile::TempDir, String)>,
@@ -140,9 +174,8 @@ struct ReactorCluster {
     /// while a single node can also be stopped on its own.
     node_cancels: Vec<Shutdown>,
     node_completions: Vec<Option<oneshot::Receiver<()>>>,
-    owner_services: Arc<Mutex<Vec<Option<OwnerService>>>>,
-    /// Per-node `validate_txs` latency, passed to every spawned/restarted node.
-    validation_delay: Option<Duration>,
+    owner_services: Vec<Option<OwnerService>>,
+    validation_probe: Option<ValidationProbe>,
     block_txs: Vec<mpsc::Sender<BlockEvent>>,
     /// Fatal errors that killed a node's reactor task.
     ///
@@ -151,14 +184,13 @@ struct ReactorCluster {
     /// whatever it was waiting for, indistinguishable from consensus simply
     /// being slow. Tests that expect every node to survive assert this is empty.
     reactor_errors: Arc<Mutex<Vec<(usize, String)>>>,
-    mempool_tx: broadcast::Sender<MempoolEvent>,
+    mempool_txs: Vec<mpsc::Sender<MempoolEvent>>,
     decided_rx: mpsc::Receiver<DecidedBatch>,
     finality_rx: mpsc::Receiver<FinalityEvent>,
     state_rx: mpsc::Receiver<StateEvent>,
     cancel: Shutdown,
     join_set: JoinSet<()>,
     node_count: usize,
-    ready_rx: mpsc::Receiver<usize>,
     mock_bitcoin: Arc<Mutex<MockBitcoin>>,
     genesis_validators: Vec<GenesisValidator>,
     private_keys: Vec<PrivateKey>,
@@ -172,48 +204,31 @@ struct ReactorCluster {
     decided_tx: mpsc::Sender<DecidedBatch>,
     finality_tx: mpsc::Sender<FinalityEvent>,
     state_tx: mpsc::Sender<StateEvent>,
-    ready_tx: mpsc::Sender<usize>,
     event_rx: mpsc::Receiver<Event>,
     event_tx: mpsc::Sender<Event>,
     simulate_txs: Vec<mpsc::Sender<Simulation>>,
-    started_nodes: Vec<bool>,
 }
 
-#[allow(dead_code)]
 struct BatchResult {
     consensus_height: Height,
     txids: Vec<String>,
     state_events: Vec<StateEvent>,
-    events: Vec<Event>,
 }
 
-#[allow(dead_code)]
 struct BlockResult {
     state_events: Vec<StateEvent>,
     events: Vec<Event>,
 }
 
-#[allow(dead_code)]
 impl ReactorCluster {
     async fn start_with(total: usize, initial: usize) -> Result<Self> {
-        Self::start_with_options(total, initial, None).await
-    }
-
-    /// [`Self::start_with`], with every node's `LiteExecutor` holding each
-    /// `validate_txs` open for `validation_delay` — for asserting the event
-    /// loop stays live while consensus I/O is in flight.
-    async fn start_with_options(
-        total: usize,
-        initial: usize,
-        validation_delay: Option<Duration>,
-    ) -> Result<Self> {
-        Self::start_with_faults(total, initial, validation_delay, None).await
+        Self::start_with_faults(total, initial, None, None).await
     }
 
     async fn start_with_faults(
         total: usize,
         initial: usize,
-        validation_delay: Option<Duration>,
+        validation_probe: Option<ValidationProbe>,
         startup_faults: Option<StartupFaults>,
     ) -> Result<Self> {
         logging::setup();
@@ -233,23 +248,19 @@ impl ReactorCluster {
             .iter()
             .map(|k| GenesisValidator {
                 x_only_pubkey: hex::encode(k.x_only_pubkey),
-                stake: crate::runtime::Decimal::try_from(100u64).unwrap(),
+                stake: Decimal::try_from(100u64).unwrap(),
                 ed25519_pubkey: k.ed25519_pubkey.to_vec(),
             })
             .collect();
 
-        let (mempool_tx, _) = broadcast::channel::<MempoolEvent>(256);
         let cancel = Shutdown::new();
-        let mut block_txs = Vec::new();
-        let mut conn_rxs: Vec<Option<oneshot::Receiver<libsql::Connection>>> =
-            (0..total).map(|_| None).collect();
         let node_dirs: Vec<(tempfile::TempDir, String)> = (0..total)
-            .map(|_| crate::test_utils::new_test_db_dir().expect("node data dir"))
+            .map(|_| new_test_db_dir().expect("node data dir"))
             .collect();
         let node_cancels: Vec<Shutdown> = (0..total).map(|_| cancel.child()).collect();
-        let mut node_completions: Vec<Option<oneshot::Receiver<()>>> =
+        let node_completions: Vec<Option<oneshot::Receiver<()>>> =
             (0..total).map(|_| None).collect();
-        let owner_services = Arc::new(Mutex::new((0..total).map(|_| None).collect()));
+        let owner_services = vec![None; total];
         let mock_bitcoin = Arc::new(Mutex::new(
             MockBitcoin::new(0)
                 .with_transactions(counter_setup_transaction()?, counter_transaction),
@@ -260,126 +271,50 @@ impl ReactorCluster {
         let (decided_tx, decided_rx) = mpsc::channel(1024);
         let (finality_tx, finality_rx) = mpsc::channel(1024);
         let (state_tx, state_rx) = mpsc::channel(1024);
-        let (ready_tx, ready_rx) = mpsc::channel(total);
         let (event_tx, event_rx) = mpsc::channel(1024);
 
-        let mut join_set = JoinSet::new();
-        let reactor_errors: Arc<Mutex<Vec<(usize, String)>>> = Arc::new(Mutex::new(Vec::new()));
-        let mut started_nodes = vec![false; total];
-        let mut simulate_txs = Vec::new();
-
-        // Seed-first bring-up, no fixed ports. Node 0 boots with no peers; we
-        // wait only for it to report its resolved listen address, then point
-        // the rest at it. libp2p discovery meshes the cluster from there.
-        let mut seed_addr = String::new();
-        for i in 0..initial {
-            let (node_block_tx, node_block_rx) = mpsc::channel(256);
-            block_txs.push(node_block_tx.clone());
-
-            let node_mempool_rx = Self::bridge_mempool(&mempool_tx, &cancel.signal());
-            let (sim_tx, sim_rx) = mpsc::channel(1);
-            simulate_txs.push(sim_tx);
-
-            let peers = if i == 0 {
-                vec![]
-            } else {
-                vec![seed_addr.clone()]
-            };
-
-            // Per-node watch: the reactor publishes the resolved `/tcp/0` address
-            // here on bind. Only the seed's receiver is read back (to bootstrap
-            // the followers); the rest are dropped after spawn.
-            let (addr_tx, addr_rx) = watch::channel(None);
-            let (node_conn_tx, node_conn_rx) = oneshot::channel();
-            conn_rxs[i] = Some(node_conn_rx);
-
-            node_completions[i] = Some(Self::spawn_node(
-                i,
-                private_keys[i].clone(),
-                &genesis_validators,
-                peers,
-                addr_tx,
-                node_block_rx,
-                node_mempool_rx,
-                node_cancels[i].signal(),
-                owner_services.clone(),
-                decided_tx.clone(),
-                finality_tx.clone(),
-                state_tx.clone(),
-                ready_tx.clone(),
-                event_tx.clone(),
-                Some(sim_rx),
-                mock_bitcoin.clone(),
-                shared_pubkey.clone(),
-                session_factory.clone(),
-                node_conn_tx,
-                node_dirs[i].0.path().to_path_buf(),
-                node_dirs[i].1.clone(),
-                true,
-                validation_delay,
-                startup_faults.clone(),
-                reactor_errors.clone(),
-                &mut join_set,
-            ));
-            started_nodes[i] = true;
-
-            if i == 0 {
-                seed_addr = Self::await_listen_addr(addr_rx).await?;
-            }
-        }
-
-        Ok(Self {
+        let mut cluster = Self {
             conns: (0..total).map(|_| None).collect(),
-            conn_rxs,
             node_dirs,
             node_cancels,
             node_completions,
             owner_services,
-            validation_delay,
-            block_txs,
-            reactor_errors,
-            mempool_tx,
+            validation_probe,
+            block_txs: Vec::new(),
+            reactor_errors: Arc::default(),
+            mempool_txs: Vec::new(),
             decided_rx,
             finality_rx,
             state_rx,
             cancel,
-            join_set,
+            join_set: JoinSet::new(),
             node_count: initial,
-            ready_rx,
             mock_bitcoin,
             genesis_validators,
             private_keys,
-            seed_addr,
+            seed_addr: String::new(),
             shared_pubkey,
             session_factory,
             decided_tx,
             finality_tx,
             state_tx,
-            ready_tx,
             event_rx,
             event_tx,
-            simulate_txs,
-            started_nodes,
-        })
+            simulate_txs: Vec::new(),
+        };
+        ensure!(
+            initial > 0 && initial <= total,
+            "invalid initial cluster size"
+        );
+        // Only the seed must bind before its peers start. The first certified
+        // block remains the test's evidence of mesh formation.
+        cluster.launch(0..1, true, startup_faults.clone()).await?;
+        cluster.launch(1..initial, true, startup_faults).await?;
+        Ok(cluster)
     }
 
-    /// This node's storage connection, so a test can assert on what it actually
-    /// wrote rather than only on the events it emitted.
-    ///
-    /// Resolved on first use — the connection only exists once the node's runtime
-    /// has been built inside its task, so call this after `wait_for_ready`.
-    async fn node_conn(&mut self, i: usize) -> &libsql::Connection {
-        if self.conns[i].is_none() {
-            let rx = self.conn_rxs[i]
-                .take()
-                .unwrap_or_else(|| panic!("node {i} was never started"));
-            let conn = tokio::time::timeout(Duration::from_secs(30), rx)
-                .await
-                .unwrap_or_else(|_| panic!("node {i} never reported its connection"))
-                .unwrap_or_else(|_| panic!("node {i} died before reporting its connection"));
-            self.conns[i] = Some(conn);
-        }
-        self.conns[i].as_ref().unwrap()
+    fn node_conn(&self, i: usize) -> &Connection {
+        self.conns[i].as_ref().expect("node is not running")
     }
 
     /// Stop one node, leaving the rest of the cluster running. Its data directory
@@ -398,135 +333,100 @@ impl ReactorCluster {
     /// Stop a node and bring it back up on the state it left behind — the shape of
     /// issue #515, where a restart inside the finality window lost tracking that
     /// lived only in memory.
-    async fn restart_node(&mut self, i: usize) {
+    async fn restart_node(&mut self, i: usize) -> Result<()> {
+        ensure!(
+            i != 0,
+            "restarting the bootstrap seed requires reconfiguring its peers"
+        );
         self.stop_node(i).await;
-
         self.node_cancels[i] = self.cancel.child();
-        let (node_block_tx, node_block_rx) = mpsc::channel(256);
-        self.block_txs[i] = node_block_tx.clone();
-        let node_mempool_rx = Self::bridge_mempool(&self.mempool_tx, &self.cancel.signal());
-        let (sim_tx, sim_rx) = mpsc::channel(1);
-        self.simulate_txs[i] = sim_tx;
-        let (addr_tx, _addr_rx) = watch::channel(None);
-        let (node_conn_tx, node_conn_rx) = oneshot::channel();
-        self.conn_rxs[i] = Some(node_conn_rx);
-
-        self.node_completions[i] = Some(Self::spawn_node(
-            i,
-            self.private_keys[i].clone(),
-            &self.genesis_validators,
-            vec![self.seed_addr.clone()],
-            addr_tx,
-            node_block_rx,
-            node_mempool_rx,
-            self.node_cancels[i].signal(),
-            self.owner_services.clone(),
-            self.decided_tx.clone(),
-            self.finality_tx.clone(),
-            self.state_tx.clone(),
-            self.ready_tx.clone(),
-            self.event_tx.clone(),
-            Some(sim_rx),
-            self.mock_bitcoin.clone(),
-            self.shared_pubkey.clone(),
-            self.session_factory.clone(),
-            node_conn_tx,
-            self.node_dirs[i].0.path().to_path_buf(),
-            self.node_dirs[i].1.clone(),
-            false,
-            self.validation_delay,
-            None,
-            self.reactor_errors.clone(),
-            &mut self.join_set,
-        ));
-
-        // Only this node reports ready — `wait_for_ready` would block forever
-        // waiting on the peers that never went down.
-        let _ = self.ready_rx.recv().await;
+        self.launch(i..i + 1, false, None).await
     }
 
     async fn start(n: usize) -> Result<Self> {
         Self::start_with(n, n).await
     }
 
-    fn bridge_mempool(
-        mempool_tx: &broadcast::Sender<MempoolEvent>,
-        cancel: &ShutdownSignal,
-    ) -> mpsc::Receiver<MempoolEvent> {
-        let (tx, rx) = mpsc::channel(256);
-        let mut brx = mempool_tx.subscribe();
-        let cancel = cancel.clone();
-        tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    _ = cancel.cancelled() => break,
-                    result = brx.recv() => {
-                        match result {
-                            Ok(event) => { if tx.send(event).await.is_err() { break; } }
-                            Err(_) => break,
-                        }
+    async fn launch(
+        &mut self,
+        nodes: Range<usize>,
+        first_boot: bool,
+        faults: Option<StartupFaults>,
+    ) -> Result<()> {
+        ensure!(!self.cancel.signal().is_cancelled(), "cluster has stopped");
+        let starts = nodes.map(|i| {
+            self.spawn_node(i, first_boot, faults.clone())
+                .wait(STARTUP_TIMEOUT)
+        });
+        match try_join_all(starts).await {
+            Ok(ready) => {
+                for (i, conn, address) in ready {
+                    self.conns[i] = Some(conn);
+                    if let Some(address) = address {
+                        self.seed_addr = address;
                     }
                 }
+                Ok(())
             }
-        });
-        rx
+            Err(error) => {
+                // A partial cluster must not outlive its temporary databases.
+                if let Err(cleanup) = self.stop_all(true).await {
+                    return Err(error.context(format!("cluster cleanup failed: {cleanup:#}")));
+                }
+                Err(error)
+            }
+        }
     }
 
-    /// Await a node's resolved consensus listen address on its watch. The
-    /// reactor publishes it from its `ConsensusReady` handler once the swarm
-    /// binds — event-driven, no polling.
-    async fn await_listen_addr(mut rx: watch::Receiver<Option<String>>) -> Result<String> {
-        rx.wait_for(Option::is_some)
-            .await
-            .map_err(|_| anyhow::anyhow!("node reactor dropped before reporting a listen address"))?
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("listen address watch resolved to None"))
-    }
-
-    #[allow(clippy::too_many_arguments)]
     fn spawn_node(
+        &mut self,
         i: usize,
-        private_key: PrivateKey,
-        genesis_validators: &[GenesisValidator],
-        peers: Vec<String>,
-        consensus_listen_addr: watch::Sender<Option<String>>,
-        node_block_rx: mpsc::Receiver<BlockEvent>,
-        node_mempool_rx: mpsc::Receiver<MempoolEvent>,
-        cancel: ShutdownSignal,
-        owner_services: Arc<Mutex<Vec<Option<OwnerService>>>>,
-        dtx: mpsc::Sender<DecidedBatch>,
-        ftx: mpsc::Sender<FinalityEvent>,
-        stx: mpsc::Sender<StateEvent>,
-        rtx: mpsc::Sender<usize>,
-        etx: mpsc::Sender<Event>,
-        sim_rx: Option<mpsc::Receiver<Simulation>>,
-        mock_btc: Arc<Mutex<MockBitcoin>>,
-        pubkey: String,
-        session_factory: SessionFactory,
-        // Hands this node's storage connection back to the test. The runtime is
-        // built inside the spawned task, so without this a test has no way to look
-        // at what a particular node actually wrote — which is most of what there is
-        // to assert about a consensus bug.
-        conn_tx: oneshot::Sender<libsql::Connection>,
-        data_dir: std::path::PathBuf,
-        db_name: String,
-        // A restart must come back up on the state it left behind, so genesis
-        // seeding runs only on the first boot. That distinction is the whole point
-        // of the restart path — a node that re-seeds has not really restarted.
         first_boot: bool,
-        // Artificial `validate_txs` latency — see `validation_delay` on the
-        // cluster.
-        validation_delay: Option<Duration>,
         startup_faults: Option<StartupFaults>,
-        reactor_errors: Arc<Mutex<Vec<(usize, String)>>>,
-        join_set: &mut JoinSet<()>,
-    ) -> oneshot::Receiver<()> {
-        let genesis_vals = genesis_validators.to_vec();
+    ) -> NodeStartup {
+        let (block_tx, node_block_rx) = mpsc::channel(256);
+        let (mempool_tx, node_mempool_rx) = mpsc::channel(256);
+        let (sim_tx, sim_rx) = mpsc::channel(1);
+        if first_boot {
+            assert_eq!(self.block_txs.len(), i);
+            self.block_txs.push(block_tx);
+            self.mempool_txs.push(mempool_tx);
+            self.simulate_txs.push(sim_tx);
+        } else {
+            self.block_txs[i] = block_tx;
+            self.mempool_txs[i] = mempool_tx;
+            self.simulate_txs[i] = sim_tx;
+        }
+        let (consensus_listen_addr, addr_rx) = watch::channel(None);
+        let (ready_tx, ready) = oneshot::channel();
+        let cancel = self.node_cancels[i].signal();
+        let peers = if i == 0 {
+            vec![]
+        } else {
+            vec![self.seed_addr.clone()]
+        };
+        let private_key = self.private_keys[i].clone();
+        let genesis_vals = self.genesis_validators.clone();
+        let data_dir = self.node_dirs[i].0.path().to_path_buf();
+        let db_name = self.node_dirs[i].1.clone();
+        let mock_btc = self.mock_bitcoin.clone();
+        let session_factory = self.session_factory.clone();
+        let validation_probe = self.validation_probe.clone();
+        let observation = ObservationChannels {
+            decided_tx: self.decided_tx.clone(),
+            finality_tx: self.finality_tx.clone(),
+            state_tx: self.state_tx.clone(),
+        };
+        let etx = self.event_tx.clone();
+        let reactor_errors = self.reactor_errors.clone();
         let owner_service = OwnerService::new();
-        owner_services.lock().unwrap()[i] = Some(owner_service.clone());
-        let span = info_span!("cluster", id = %pubkey, node = i);
-        let node = async move {
-            assert_eq!(data_dir.join(&db_name).exists(), !first_boot);
+        self.owner_services[i] = Some(owner_service.clone());
+        let span = info_span!("cluster", id = %self.shared_pubkey, node = i);
+        let startup = async move {
+            ensure!(
+                data_dir.join(&db_name).exists() != first_boot,
+                "unexpected database state"
+            );
             let (mut executor, session, resume_height, resume_hash) = LiteExecutor::open(
                 &data_dir,
                 &db_name,
@@ -536,10 +436,8 @@ impl ReactorCluster {
                 &owner_service,
             )
             .await
-            .expect("certified cluster session");
-            if let Some(delay) = validation_delay {
-                executor.set_validation_delay(delay);
-            }
+            .context("opening certified cluster session")?;
+            executor.validation_probe = validation_probe;
 
             let engine_config = EngineConfig {
                 private_key,
@@ -563,15 +461,11 @@ impl ReactorCluster {
             };
 
             let conn = session.conn.clone();
-            // Ignore the error: a test that never asks for the connection drops the
-            // receiver, which is fine.
-            let _ = conn_tx.send(conn.clone());
-
             let context = certified_history::frontier(&conn)
                 .await
-                .unwrap()
+                .context("reading certified history")?
                 .context
-                .unwrap();
+                .context("missing certified history context")?;
             let mut execution = ExecutionContext::new(
                 executor,
                 session,
@@ -585,22 +479,23 @@ impl ReactorCluster {
                 resume_height,
                 resume_hash,
             );
-            if !execution.recover(&cancel).await.expect("cluster recovery") {
-                return;
-            }
+            ensure!(
+                execution
+                    .recover(&cancel)
+                    .await
+                    .context("cluster recovery")?,
+                "recovery cancelled"
+            );
             let resume_height = execution.last_height;
             let (_, _, validator_set) = certified_startup(&conn)
                 .await
-                .expect("recovered cluster committee");
+                .context("recovering cluster committee")?;
             let genesis = Genesis { validator_set };
 
-            let engine_output: engine::EngineOutput = match engine::start(engine_config).await {
-                Ok(o) => o.into(),
-                Err(e) => {
-                    tracing::error!(node = i, %e, "Failed to start engine");
-                    return;
-                }
-            };
+            let engine_output: engine::EngineOutput = engine::start(engine_config)
+                .await
+                .context("starting consensus engine")?
+                .into();
 
             info!(node = i, address = %engine_output.address, "Engine started");
 
@@ -610,35 +505,42 @@ impl ReactorCluster {
                 .iter()
                 .position(|v| v.address == engine_output.address);
 
-            let mut state = ConsensusState::new(
+            let actor = engine_output.engine.legacy_handle().actor.get_cell();
+            let state = ConsensusState::new(
                 conn.clone(),
                 genesis,
                 engine_output.address,
                 resume_height,
                 engine_output.engine,
                 validator_index,
-                crate::reactor::mempool_fee_index::MempoolFeeIndex::new(None),
+                MempoolFeeIndex::new(None),
             )
-            .await
-            .expect("ConsensusState::new failed");
-            let _fault_tasks = startup_faults.map(|faults| {
+            .await;
+            let mut state = match state {
+                Ok(state) => state,
+                Err(error) => {
+                    // Engine::drop requests a stop, but the actor still owns its WAL.
+                    actor
+                        .wait(Some(Duration::from_secs(5)))
+                        .await
+                        .context("waiting for failed startup to release consensus")?;
+                    return Err(error.context("creating consensus state"));
+                }
+            };
+            let fault_tasks = startup_faults.map(|faults| {
                 state.timeouts.propose = Duration::from_secs(10);
                 faults.install(state.engine.legacy_channels_mut())
             });
-            state.observation = Some(ObservationChannels {
-                decided_tx: dtx,
-                finality_tx: ftx,
-                state_tx: stx,
-            });
+            state.observation = Some(observation);
 
-            let mut reactor = Reactor::from_execution(
+            let reactor = Reactor::from_execution(
                 execution,
                 node_block_rx,
                 node_mempool_rx,
                 cancel.clone(),
                 None,
                 Some(etx),
-                sim_rx,
+                Some(sim_rx),
                 state,
                 // Same path as production: the reactor's `ConsensusReady` handler
                 // reads the resolved address and publishes it here. `start_with`
@@ -646,7 +548,19 @@ impl ReactorCluster {
                 consensus_listen_addr,
             );
 
-            let _ = rtx.send(i).await;
+            Ok((conn, reactor, fault_tasks))
+        };
+        let node = async move {
+            let (conn, mut reactor, _fault_tasks) = match startup.await {
+                Ok(ready) => ready,
+                Err(error) => {
+                    let _ = ready_tx.send(Err(error));
+                    return;
+                }
+            };
+            // A sibling may already have failed. Run the cancellation path
+            // even when nobody is waiting, so the engine is joined on shutdown.
+            let _ = ready_tx.send(Ok(conn));
 
             if let Err(e) = reactor.run().await {
                 let msg = format!("{e:#}");
@@ -655,13 +569,18 @@ impl ReactorCluster {
             }
         };
         let (completed, completion) = oneshot::channel();
-        join_set.spawn(async move {
+        self.join_set.spawn(async move {
             node.instrument(span).await;
             // The node future and its owned database/engine handles are dropped
             // before a restart is allowed to open that database again.
             let _ = completed.send(());
         });
-        completion
+        self.node_completions[i] = Some(completion);
+        NodeStartup {
+            index: i,
+            ready,
+            seed: (i == 0).then_some(addr_rx),
+        }
     }
 
     async fn counter_value(&self, node: usize) -> Result<String> {
@@ -696,58 +615,10 @@ impl ReactorCluster {
     }
 
     async fn add_node(&mut self) -> Result<usize> {
-        let i = self
-            .started_nodes
-            .iter()
-            .position(|&started| !started)
-            .ok_or_else(|| anyhow::anyhow!("All nodes already started"))?;
-
-        let (node_block_tx, node_block_rx) = mpsc::channel(256);
-        self.block_txs.push(node_block_tx.clone());
-
-        let node_mempool_rx = Self::bridge_mempool(&self.mempool_tx, &self.cancel.signal());
-        let (sim_tx, sim_rx) = mpsc::channel(1);
-        self.simulate_txs.push(sim_tx);
-
-        // Late joiner bootstraps from the seed; its own address isn't read back.
-        let (addr_tx, _addr_rx) = watch::channel(None);
-        let (node_conn_tx, node_conn_rx) = oneshot::channel();
-        self.conn_rxs[i] = Some(node_conn_rx);
-
-        self.node_completions[i] = Some(Self::spawn_node(
-            i,
-            self.private_keys[i].clone(),
-            &self.genesis_validators,
-            vec![self.seed_addr.clone()],
-            addr_tx,
-            node_block_rx,
-            node_mempool_rx,
-            self.node_cancels[i].signal(),
-            self.owner_services.clone(),
-            self.decided_tx.clone(),
-            self.finality_tx.clone(),
-            self.state_tx.clone(),
-            self.ready_tx.clone(),
-            self.event_tx.clone(),
-            Some(sim_rx),
-            self.mock_bitcoin.clone(),
-            self.shared_pubkey.clone(),
-            self.session_factory.clone(),
-            node_conn_tx,
-            self.node_dirs[i].0.path().to_path_buf(),
-            self.node_dirs[i].1.clone(),
-            true,
-            self.validation_delay,
-            None,
-            self.reactor_errors.clone(),
-            &mut self.join_set,
-        ));
-
-        self.started_nodes[i] = true;
+        let i = self.node_count;
+        ensure!(i < self.node_dirs.len(), "All nodes already started");
+        self.launch(i..i + 1, true, None).await?;
         self.node_count += 1;
-
-        let _ = self.ready_rx.recv().await;
-
         Ok(i)
     }
 
@@ -785,23 +656,25 @@ impl ReactorCluster {
         result
     }
 
-    async fn wait_for_ready(&mut self) {
-        for _ in 0..self.node_count {
-            let _ = self.ready_rx.recv().await;
-        }
-
-        // Mesh formation is established by each test's first certified block.
-        // There is deliberately no empty Batch(0) startup barrier.
-    }
-
     fn send_block_event(&self, event: BlockEvent) {
-        for tx in &self.block_txs {
-            let _ = tx.try_send(event.clone());
-        }
+        self.deliver(&self.block_txs, event, "block");
     }
 
     fn send_mempool_event(&self, event: MempoolEvent) {
-        let _ = self.mempool_tx.send(event);
+        self.deliver(&self.mempool_txs, event, "mempool");
+    }
+
+    fn deliver<T: Clone>(&self, senders: &[mpsc::Sender<T>], event: T, kind: &str) {
+        for (i, tx) in senders.iter().enumerate() {
+            if self.conns[i].is_some()
+                && let Err(error) = tx.try_send(event.clone())
+            {
+                panic!(
+                    "node {i} {kind} delivery failed ({error}), reactor errors: {:?}",
+                    self.reactor_errors.lock().unwrap()
+                );
+            }
+        }
     }
 
     fn mock_bitcoin(&self) -> std::sync::MutexGuard<'_, MockBitcoin> {
@@ -904,7 +777,6 @@ impl ReactorCluster {
             consensus_height: consensus_height.expect("batch decision observed"),
             txids,
             state_events,
-            events,
         }
     }
 
@@ -997,17 +869,7 @@ impl ReactorCluster {
         pred: impl Fn(&FinalityEvent) -> bool,
         timeout: Duration,
     ) -> Vec<FinalityEvent> {
-        wait_matching(&mut self.finality_rx, pred, 1, timeout).await
-    }
-
-    /// Low-level: wait for a specific decided value matching a predicate.
-    /// Use wait_for_block or wait_for_batch instead when possible.
-    async fn wait_for_decision_matching(
-        &mut self,
-        pred: impl Fn(&DecidedBatch) -> bool,
-        timeout: Duration,
-    ) -> Vec<DecidedBatch> {
-        wait_matching(&mut self.decided_rx, pred, 1, timeout).await
+        wait_matching(&mut self.finality_rx, pred, timeout).await
     }
 
     /// Low-level: wait for a state event matching a predicate.
@@ -1017,18 +879,7 @@ impl ReactorCluster {
         pred: impl Fn(&StateEvent) -> bool,
         timeout: Duration,
     ) -> Vec<StateEvent> {
-        wait_matching(&mut self.state_rx, pred, 1, timeout).await
-    }
-
-    /// Low-level: wait for n state events matching a predicate.
-    /// Use wait_for_block or wait_for_batch instead when possible.
-    async fn wait_for_n_state_events_matching(
-        &mut self,
-        n: usize,
-        pred: impl Fn(&StateEvent) -> bool,
-        timeout: Duration,
-    ) -> Vec<StateEvent> {
-        wait_matching(&mut self.state_rx, pred, n, timeout).await
+        wait_matching(&mut self.state_rx, pred, timeout).await
     }
 
     /// Send a transaction to a specific node for simulation and await the result.
@@ -1072,20 +923,38 @@ impl ReactorCluster {
     }
 
     async fn shutdown(mut self) {
-        self.cancel.cancel();
-        while self.join_set.join_next().await.is_some() {}
+        self.stop_all(false).await.expect("cluster shutdown");
     }
 
     async fn shutdown_with_owners(mut self) -> Result<()> {
+        self.stop_all(true).await
+    }
+
+    async fn stop_all(&mut self, shutdown_owners: bool) -> Result<()> {
         self.cancel.cancel();
-        for owner in self.owner_services.lock().unwrap().iter().flatten() {
-            owner.shutdown();
+        if shutdown_owners {
+            for owner in self.owner_services.iter().flatten() {
+                owner.shutdown();
+            }
         }
-        while let Some(joined) = self.join_set.join_next().await {
-            joined
-                .map_err(|error| anyhow!("reactor task failed during owner shutdown: {error}"))?;
+        let drained = timeout(Duration::from_secs(30), async {
+            let mut failure = None;
+            while let Some(joined) = self.join_set.join_next().await {
+                if let Err(error) = joined {
+                    failure.get_or_insert(error);
+                }
+            }
+            failure
+        })
+        .await;
+        match drained {
+            Ok(None) => Ok(()),
+            Ok(Some(error)) => Err(error.into()),
+            Err(_) => {
+                self.join_set.shutdown().await;
+                Err(anyhow!("cluster shutdown timed out"))
+            }
         }
-        Ok(())
     }
 }
 
@@ -1098,7 +967,6 @@ impl Drop for ReactorCluster {
 #[tokio::test]
 async fn prod_reactor_validators_agree_on_values() -> Result<()> {
     let mut cluster = ReactorCluster::start(3).await?;
-    cluster.wait_for_ready().await;
     cluster.mine_empty_and_send();
     cluster.wait_for_block(1, Duration::from_secs(60)).await;
     let mut batch_heights = Vec::new();
@@ -1109,7 +977,7 @@ async fn prod_reactor_validators_agree_on_values() -> Result<()> {
     }
     for node in 0..3 {
         assert_eq!(cluster.counter_value(node).await?, "6");
-        let conn = cluster.node_conn(node).await.clone();
+        let conn = cluster.node_conn(node).clone();
         assert_eq!(
             certified_history::load(&conn, 1)
                 .await?
@@ -1136,7 +1004,7 @@ async fn prod_reactor_validators_agree_on_values() -> Result<()> {
             "confirmation must not execute twice"
         );
     }
-    cluster.restart_node(1).await;
+    cluster.restart_node(1).await?;
     assert_eq!(cluster.counter_value(1).await?, "6");
     assert!(cluster.reactor_errors.lock().unwrap().is_empty());
     cluster.shutdown().await;
@@ -1145,10 +1013,9 @@ async fn prod_reactor_validators_agree_on_values() -> Result<()> {
 
 #[tokio::test]
 async fn prod_reactor_block_updates_anchor() -> Result<()> {
-    crate::logging::setup();
+    logging::setup();
 
     let mut cluster = ReactorCluster::start(3).await?;
-    cluster.wait_for_ready().await;
     cluster.mine_empty_and_send();
     cluster.wait_for_block(1, Duration::from_secs(60)).await;
 
@@ -1173,10 +1040,9 @@ async fn prod_reactor_block_updates_anchor() -> Result<()> {
 
 #[tokio::test]
 async fn prod_reactor_happy_path_finalization() -> Result<()> {
-    crate::logging::setup();
+    logging::setup();
 
     let mut cluster = ReactorCluster::start(3).await?;
-    cluster.wait_for_ready().await;
     cluster.mine_empty_and_send();
     cluster.wait_for_block(1, Duration::from_secs(60)).await;
 
@@ -1220,10 +1086,9 @@ async fn prod_reactor_missing_tx_invalidation_with_partial_submission() -> Resul
 }
 
 async fn assert_missing_tx_invalidation(submitted: usize) -> Result<()> {
-    crate::logging::setup();
+    logging::setup();
 
     let mut cluster = ReactorCluster::start(3).await?;
-    cluster.wait_for_ready().await;
 
     cluster.mine_empty_and_send();
     cluster.wait_for_block(1, Duration::from_secs(60)).await;
@@ -1295,10 +1160,9 @@ async fn assert_missing_tx_invalidation(submitted: usize) -> Result<()> {
 
 #[tokio::test]
 async fn prod_reactor_cascade_invalidation() -> Result<()> {
-    crate::logging::setup();
+    logging::setup();
 
     let mut cluster = ReactorCluster::start(3).await?;
-    cluster.wait_for_ready().await;
     cluster.mine_empty_and_send();
     cluster.wait_for_block(1, Duration::from_secs(60)).await;
 
@@ -1354,10 +1218,9 @@ async fn prod_reactor_cascade_invalidation() -> Result<()> {
 
 #[tokio::test]
 async fn prod_reactor_cross_block_cascade_invalidation() -> Result<()> {
-    crate::logging::setup();
+    logging::setup();
 
     let mut cluster = ReactorCluster::start(3).await?;
-    cluster.wait_for_ready().await;
     cluster.mine_empty_and_send();
     cluster.wait_for_block(1, Duration::from_secs(60)).await;
 
@@ -1429,10 +1292,9 @@ async fn prod_reactor_cross_block_cascade_invalidation() -> Result<()> {
 
 #[tokio::test]
 async fn prod_reactor_batch_before_unbatched_at_same_anchor() -> Result<()> {
-    crate::logging::setup();
+    logging::setup();
 
     let mut cluster = ReactorCluster::start(3).await?;
-    cluster.wait_for_ready().await;
     cluster.mine_empty_and_send();
     cluster.wait_for_block(1, Duration::from_secs(60)).await;
 
@@ -1457,10 +1319,9 @@ async fn prod_reactor_batch_before_unbatched_at_same_anchor() -> Result<()> {
 
 #[tokio::test]
 async fn prod_reactor_rollback_preserves_pre_anchor_state() -> Result<()> {
-    crate::logging::setup();
+    logging::setup();
 
     let mut cluster = ReactorCluster::start(3).await?;
-    cluster.wait_for_ready().await;
     cluster.mine_empty_and_send();
     cluster.wait_for_block(1, Duration::from_secs(60)).await;
 
@@ -1538,11 +1399,10 @@ async fn prod_reactor_rollback_preserves_pre_anchor_state() -> Result<()> {
 
 #[tokio::test]
 async fn prod_reactor_all_nodes_reach_same_checkpoint() -> Result<()> {
-    crate::logging::setup();
+    logging::setup();
 
     let num_nodes = 3;
     let mut cluster = ReactorCluster::start(num_nodes).await?;
-    cluster.wait_for_ready().await;
     cluster.mine_empty_and_send();
     cluster.wait_for_block(1, Duration::from_secs(60)).await;
 
@@ -1570,10 +1430,9 @@ async fn prod_reactor_all_nodes_reach_same_checkpoint() -> Result<()> {
 
 #[tokio::test]
 async fn prod_reactor_multi_batch_same_anchor() -> Result<()> {
-    crate::logging::setup();
+    logging::setup();
 
     let mut cluster = ReactorCluster::start(3).await?;
-    cluster.wait_for_ready().await;
     cluster.mine_empty_and_send();
     cluster.wait_for_block(1, Duration::from_secs(60)).await;
 
@@ -1599,10 +1458,9 @@ async fn prod_reactor_multi_batch_same_anchor() -> Result<()> {
 
 #[tokio::test]
 async fn prod_reactor_bitcoin_rollback_reverts_state() -> Result<()> {
-    crate::logging::setup();
+    logging::setup();
 
     let mut cluster = ReactorCluster::start(3).await?;
-    cluster.wait_for_ready().await;
 
     for expected_height in 1..=3u64 {
         cluster.mine_empty_and_send();
@@ -1611,7 +1469,7 @@ async fn prod_reactor_bitcoin_rollback_reverts_state() -> Result<()> {
             .await;
     }
 
-    let conn = cluster.node_conn(0).await.clone();
+    let conn = cluster.node_conn(0).clone();
     let before_stream = stream_state(&conn).await?;
     cluster.replace_after(1).await;
 
@@ -1638,10 +1496,9 @@ async fn prod_reactor_bitcoin_rollback_reverts_state() -> Result<()> {
 /// its certificate. Re-submission on the new branch executes through a new decision.
 #[tokio::test]
 async fn prod_reactor_bitcoin_rollback_across_decided_batch() -> Result<()> {
-    crate::logging::setup();
+    logging::setup();
 
     let mut cluster = ReactorCluster::start(3).await?;
-    cluster.wait_for_ready().await;
 
     cluster.mine_empty_and_send();
     cluster.wait_for_block(1, Duration::from_secs(60)).await;
@@ -1662,7 +1519,7 @@ async fn prod_reactor_bitcoin_rollback_across_decided_batch() -> Result<()> {
     for node in 0..3 {
         assert_eq!(cluster.counter_value(node).await?, "2");
     }
-    let conn = cluster.node_conn(0).await.clone();
+    let conn = cluster.node_conn(0).clone();
     let mut original_ids = Vec::new();
     for batch in &original_batches {
         let original = certified_history::load(&conn, batch.consensus_height.as_u64()).await?;
@@ -1714,10 +1571,9 @@ async fn prod_reactor_bitcoin_rollback_across_decided_batch() -> Result<()> {
 /// performed the rollback, which is only possible if tracking survived the restart.
 #[tokio::test]
 async fn prod_reactor_restart_inside_finality_window_still_rolls_back() -> Result<()> {
-    crate::logging::setup();
+    logging::setup();
 
     let mut cluster = ReactorCluster::start(4).await?;
-    cluster.wait_for_ready().await;
 
     cluster.mine_empty_and_send();
     cluster.wait_for_block(1, Duration::from_secs(60)).await;
@@ -1728,11 +1584,11 @@ async fn prod_reactor_restart_inside_finality_window_still_rolls_back() -> Resul
     }
     let batch = cluster.wait_for_batch(1, Duration::from_secs(60)).await;
     assert_eq!(batch.txids.len(), 1, "setup batch must carry the tx");
-    let before_stream = stream_state(cluster.node_conn(3).await).await?;
+    let before_stream = stream_state(cluster.node_conn(3)).await?;
 
     // The node under test executed it, so the rows are there before the restart.
     {
-        let conn = cluster.node_conn(3).await;
+        let conn = cluster.node_conn(3);
         let mut rows = conn
             .query(
                 "SELECT COUNT(*) FROM transactions WHERE batch_height IS NOT NULL",
@@ -1747,7 +1603,7 @@ async fn prod_reactor_restart_inside_finality_window_still_rolls_back() -> Resul
     }
 
     // Restart INSIDE the finality window — the #515 trigger.
-    cluster.restart_node(3).await;
+    cluster.restart_node(3).await?;
 
     // Climb past the deadline. The transactions never confirmed, so every node owes
     // a rollback — including the one that restarted.
@@ -1758,7 +1614,7 @@ async fn prod_reactor_restart_inside_finality_window_still_rolls_back() -> Resul
     // channel would prove nothing — any of the three peers that never went down
     // satisfies it. The restarted node has to sync the decisions it missed before
     // it can render the verdict, so the wait belongs here.
-    let conn = cluster.node_conn(3).await.clone();
+    let conn = cluster.node_conn(3).clone();
     let mut after = u64::MAX;
     for _ in 0..240 {
         let mut rows = conn
@@ -1798,9 +1654,8 @@ async fn prod_reactor_restart_inside_finality_window_still_rolls_back() -> Resul
 
 #[tokio::test]
 async fn shutdown_during_finality_replay_waits_for_active_replay() -> Result<()> {
-    crate::logging::setup();
+    logging::setup();
     let mut cluster = ReactorCluster::start(3).await?;
-    cluster.wait_for_ready().await;
     cluster.mine_empty_and_send();
     cluster.wait_for_block(1, Duration::from_secs(60)).await;
     for event in cluster.mock_bitcoin().generate_mempool_txs(1) {
@@ -1810,7 +1665,7 @@ async fn shutdown_during_finality_replay_waits_for_active_replay() -> Result<()>
     assert_eq!(batch.txids.len(), 1);
     let mut conns = Vec::new();
     for index in 0..3 {
-        conns.push(cluster.node_conn(index).await.clone());
+        conns.push(cluster.node_conn(index).clone());
     }
     timeout(Duration::from_secs(10), async {
         loop {
@@ -1843,14 +1698,7 @@ async fn shutdown_during_finality_replay_waits_for_active_replay() -> Result<()>
         cluster.shutdown_with_owners().await?;
         return Err(anyhow!("not all reactors reached finality replay"));
     }
-    let owners: Vec<OwnerService> = cluster
-        .owner_services
-        .lock()
-        .unwrap()
-        .iter()
-        .flatten()
-        .cloned()
-        .collect();
+    let owners: Vec<OwnerService> = cluster.owner_services.iter().flatten().cloned().collect();
     assert_eq!(gate.entries.load(Ordering::SeqCst), 3);
     for (conn, owner) in conns.iter().zip(&owners) {
         assert_eq!(owner.active_roots().await, 1);
@@ -1907,17 +1755,16 @@ async fn shutdown_during_finality_replay_waits_for_active_replay() -> Result<()>
 /// Bitcoin branch, including the abandoned branch's original bodies and proofs.
 #[tokio::test]
 async fn prod_reactor_reorg_leaves_no_gap_in_the_decided_sequence() -> Result<()> {
-    crate::logging::setup();
+    logging::setup();
 
     let mut cluster = ReactorCluster::start(3).await?;
-    cluster.wait_for_ready().await;
 
     for h in 1..=3 {
         cluster.mine_empty_and_send();
         cluster.wait_for_block(h, Duration::from_secs(60)).await;
     }
 
-    let conn = cluster.node_conn(0).await.clone();
+    let conn = cluster.node_conn(0).clone();
     let before = certified_history::frontier(&conn).await?.closed_height;
     let mut original_ids = Vec::new();
     for height in 1..=before {
@@ -1961,10 +1808,9 @@ async fn prod_reactor_reorg_leaves_no_gap_in_the_decided_sequence() -> Result<()
 /// different consensus height fires even when tracking was wiped.
 #[tokio::test]
 async fn prod_reactor_reorg_at_batch_anchor_keeps_batch_tracked() -> Result<()> {
-    crate::logging::setup();
+    logging::setup();
 
     let mut cluster = ReactorCluster::start(3).await?;
-    cluster.wait_for_ready().await;
 
     cluster.mine_empty_and_send();
     cluster.wait_for_block(1, Duration::from_secs(60)).await;
@@ -2032,10 +1878,9 @@ async fn prod_reactor_reorg_at_batch_anchor_keeps_batch_tracked() -> Result<()> 
 /// inputs even though its Bitcoin poller now provides only the surviving branch.
 #[tokio::test]
 async fn prod_reactor_late_joiner_syncs_across_a_deep_reorg() -> Result<()> {
-    crate::logging::setup();
+    logging::setup();
 
     let mut cluster = ReactorCluster::start_with(4, 3).await?;
-    cluster.wait_for_ready().await;
 
     for h in 1..=3 {
         cluster.mine_empty_and_send();
@@ -2047,7 +1892,7 @@ async fn prod_reactor_late_joiner_syncs_across_a_deep_reorg() -> Result<()> {
         cluster.mine_empty_and_send();
         cluster.wait_for_block(h, Duration::from_secs(60)).await;
     }
-    let source = cluster.node_conn(0).await.clone();
+    let source = cluster.node_conn(0).clone();
     let source_height = certified_history::frontier(&source).await?.closed_height;
 
     // The joiner's poller serves only the surviving chain.
@@ -2058,7 +1903,7 @@ async fn prod_reactor_late_joiner_syncs_across_a_deep_reorg() -> Result<()> {
 
     // Poll the joiner's OWN database: it must execute the post-reorg chain to
     // height 4. The shared event channel would be satisfied by the live nodes.
-    let conn = cluster.node_conn(node_idx).await.clone();
+    let conn = cluster.node_conn(node_idx).clone();
     let mut tip = 0u64;
     for _ in 0..240 {
         let mut rows = conn
@@ -2088,98 +1933,116 @@ async fn prod_reactor_late_joiner_syncs_across_a_deep_reorg() -> Result<()> {
     Ok(())
 }
 
-/// The pool moves DURING validation: tx0 is removed mid-flight (an RBF
-/// replacement or eviction through the mempool arm, which now runs freely
-/// while the I/O is off-loop). Without re-checking membership at apply/use
-/// time, the superseded tx is proposed anyway — measured: the decided batch
-/// carried tx0 with the `retain`s disabled. Validation latency (4s) exceeds
-/// the proposal deadline here, so the verdict-banking path is exercised too;
-/// banking itself is robustness rather than a pinnable liveness property —
-/// without it a completed validation can still land inside the NEXT proposal
-/// window and fulfill it, so the un-banked behavior is timing-dependent, not
-/// deterministically broken.
-#[tokio::test]
-async fn banked_verdicts_survive_the_deadline_and_track_the_pool() -> Result<()> {
-    crate::logging::setup();
+struct PendingValidation {
+    release: oneshot::Sender<()>,
+    further_calls: mpsc::UnboundedReceiver<ValidationRequest>,
+    txids: [Txid; 2],
+}
 
-    let mut cluster =
-        ReactorCluster::start_with_options(1, 1, Some(Duration::from_secs(4))).await?;
-    cluster.wait_for_ready().await;
+async fn pause_candidate_validation() -> Result<(ReactorCluster, PendingValidation)> {
+    let (probe, mut entered) = mpsc::unbounded_channel();
+    let mut cluster = ReactorCluster::start_with_faults(1, 1, Some(probe), None).await?;
     cluster.mine_empty_and_send();
     cluster.wait_for_block(1, Duration::from_secs(60)).await;
 
+    // One snapshot prevents the two additions from straddling a proposal.
     let events = cluster.mock_bitcoin().generate_mempool_txs(2);
-    let txids: Vec<String> = events
-        .iter()
-        .filter_map(|e| match e {
-            MempoolEvent::TransactionAdded { txid, .. } => Some(txid.to_string()),
-            _ => None,
+    let ids: [Txid; 2] = cluster
+        .mock_bitcoin()
+        .mempool_txids()
+        .try_into()
+        .expect("two transactions");
+    let fees = events
+        .into_iter()
+        .map(|event| {
+            let MempoolEvent::TransactionAdded { txid, fee, .. } = event else {
+                panic!("expected a mock transaction addition");
+            };
+            (txid, fee)
         })
         .collect();
-    let [removed, surviving] = txids.as_slice() else {
-        panic!("expected two txids, got {txids:?}");
-    };
-    let removed_txid = removed.parse().expect("txid");
-    for event in events {
-        cluster.send_mempool_event(event);
-    }
+    cluster.send_mempool_event(MempoolEvent::Sync {
+        transactions: cluster.mock_bitcoin().mempool().to_vec(),
+        fees,
+        mempool_min_fee_sat_per_vb: 1,
+    });
+    let (candidates, release) = timeout(Duration::from_secs(30), entered.recv())
+        .await
+        .context("validation never started")?
+        .context("validation probe closed")?;
+    assert_eq!(candidates.len(), ids.len());
+    assert!(ids.iter().all(|id| candidates.contains(id)));
+    Ok((
+        cluster,
+        PendingValidation {
+            release,
+            further_calls: entered,
+            txids: ids,
+        },
+    ))
+}
 
-    // Let the validation get in flight, then yank tx0 out from under it.
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    cluster.send_mempool_event(MempoolEvent::Remove(removed_txid));
-
-    // The first non-empty decided batch must hold exactly the survivor.
-    let batch = cluster.wait_for_batch(1, Duration::from_secs(60)).await;
-    assert_eq!(
-        batch.txids,
-        vec![surviving.clone()],
-        "the batch must carry the surviving tx and only it (removed: {removed})"
+#[tokio::test]
+async fn banked_verdicts_survive_the_deadline_and_track_the_pool() -> Result<()> {
+    let (mut cluster, mut pending) = pause_candidate_validation().await?;
+    let [removed, surviving] = pending.txids;
+    cluster.send_mempool_event(MempoolEvent::Remove(removed));
+    // On this current-thread runtime Remove runs synchronously on receive. All permits
+    // return only once it has taken the event, before it can poll validation again.
+    let tx = &cluster.mempool_txs[0];
+    drop(
+        timeout(Duration::from_secs(30), tx.reserve_many(tx.max_capacity()))
+            .await
+            .context("removal was never received")??,
     );
 
+    // Observe a fresh deadline decision while the original verdicts are held.
+    while cluster.decided_rx.try_recv().is_ok() {}
+    let decision = timeout(Duration::from_secs(30), cluster.decided_rx.recv())
+        .await
+        .context("no decision while validation was pending")?
+        .context("decisions closed")?;
+    assert!(!decision.value.is_block());
+    assert_eq!(decision.value.block_height(), 1);
+    assert!(decision.value.batch_txids().is_empty());
+    pending
+        .release
+        .send(())
+        .expect("validation was abandoned at the deadline");
+
+    // A fresh snapshot would hide an incorrectly discarded verdict.
+    let batch = tokio::select! {
+        biased;
+        _ = pending.further_calls.recv() => panic!("validated the surviving candidate twice"),
+        batch = cluster.wait_for_batch(1, Duration::from_secs(60)) => batch,
+    };
+    assert_eq!(
+        batch.txids,
+        vec![surviving.to_string()],
+        "removed {removed}"
+    );
     cluster.assert_no_reactor_errors();
     cluster.shutdown().await;
     Ok(())
 }
 
-/// THE liveness property PR B exists for: the reactor keeps deciding and
-/// executing BLOCKS while batch validation is stuck on a slow bitcoind.
-///
-/// Before the io-job split, `validate_txs` ran inline in the select body
-/// holding `&mut` on the whole reactor — an unreachable bitcoind froze the
-/// event loop (blocks, mempool, finality) for backoff × candidate txs, on
-/// every node at once. Here every node's validation hangs for minutes, far
-/// past the test budget; blocks must flow anyway, which also pins the rule
-/// that a pending block outranks an in-flight batch job in the proposer.
+// A sole proposer cannot route around a stuck job by rotating to a peer.
 #[tokio::test]
 async fn prod_reactor_blocks_flow_while_validation_is_stuck() -> Result<()> {
-    crate::logging::setup();
-
-    // ONE node: the only proposer holds the stuck job, so nothing can route a
-    // block proposal around it — a 3-node cluster hides the bug behind
-    // proposer rotation.
-    let mut cluster =
-        ReactorCluster::start_with_options(1, 1, Some(Duration::from_secs(600))).await?;
-    cluster.wait_for_ready().await;
-    cluster.mine_empty_and_send();
-    cluster.wait_for_block(1, Duration::from_secs(60)).await;
-
-    // Park a candidate batch in the proposer: the mempool txs trigger a build
-    // job whose validation outlives the test. The sleep guarantees the job is
-    // in flight before the next block arrives: the mempool debounce (500ms) or at
-    // latest the next held GetValue (~3s propose timeout) snapshots the
-    // candidates and starts the 600s validation, which cannot finish. The
-    // proof this ordering catches the regression: gating block proposals on
-    // the in-flight job makes this test time out on `wait_for_block(2)`.
-    for event in cluster.mock_bitcoin().generate_mempool_txs(2) {
-        cluster.send_mempool_event(event);
-    }
-    tokio::time::sleep(Duration::from_secs(5)).await;
-
+    let (mut cluster, pending) = pause_candidate_validation().await?;
     for h in 2..=4 {
         cluster.mine_empty_and_send();
         cluster.wait_for_block(h, Duration::from_secs(60)).await;
     }
 
+    assert!(
+        !pending.release.is_closed(),
+        "the held validation was abandoned"
+    );
+    assert!(
+        pending.further_calls.is_empty(),
+        "duplicate validation while blocked"
+    );
     cluster.assert_no_reactor_errors();
     cluster.shutdown().await;
     Ok(())
@@ -2187,10 +2050,9 @@ async fn prod_reactor_blocks_flow_while_validation_is_stuck() -> Result<()> {
 
 #[tokio::test]
 async fn prod_reactor_late_joiner_syncs_to_same_checkpoint() -> Result<()> {
-    crate::logging::setup();
+    logging::setup();
 
     let mut cluster = ReactorCluster::start_with(4, 3).await?;
-    cluster.wait_for_ready().await;
     cluster.mine_empty_and_send();
     cluster.wait_for_block(1, Duration::from_secs(60)).await;
 
@@ -2260,10 +2122,9 @@ async fn prod_reactor_late_joiner_syncs_to_same_checkpoint() -> Result<()> {
 
 #[tokio::test]
 async fn prod_reactor_simulate_transaction() -> Result<()> {
-    crate::logging::setup();
+    logging::setup();
 
     let mut cluster = ReactorCluster::start(3).await?;
-    cluster.wait_for_ready().await;
 
     // Mine a block so the node has processed at least one block
     cluster.mine_empty_and_send();
@@ -2340,10 +2201,9 @@ async fn prod_reactor_pending_blocks_bounded_under_stalled_consensus() -> Result
 /// The certified input carries the bytes needed to close each decision.
 #[tokio::test]
 async fn prod_reactor_missing_local_blocks_recover_from_certified_inputs() -> Result<()> {
-    crate::logging::setup();
+    logging::setup();
 
     let mut cluster = ReactorCluster::start(4).await?;
-    cluster.wait_for_ready().await;
 
     let lagging = 3;
     for height in 1..=2u64 {
@@ -2361,8 +2221,8 @@ async fn prod_reactor_missing_local_blocks_recover_from_certified_inputs() -> Re
         ReactorCluster::assert_checkpoints_match(&result, height, 4);
     }
 
-    let source = cluster.node_conn(0).await.clone();
-    let recovered = cluster.node_conn(lagging).await.clone();
+    let source = cluster.node_conn(0).clone();
+    let recovered = cluster.node_conn(lagging).clone();
     let source_height = certified_history::frontier(&source)
         .await?
         .authenticated_height;
@@ -2399,10 +2259,9 @@ async fn prod_reactor_missing_local_blocks_recover_from_certified_inputs() -> Re
 /// not pin the proposal queue ahead of newer blocks.
 #[tokio::test]
 async fn prod_reactor_replayed_block_below_tip_does_not_stall_the_chain() -> Result<()> {
-    crate::logging::setup();
+    logging::setup();
 
     let mut cluster = ReactorCluster::start(3).await?;
-    cluster.wait_for_ready().await;
 
     for height in 1..=3u64 {
         cluster.mine_empty_and_send();
@@ -2429,4 +2288,85 @@ async fn prod_reactor_replayed_block_below_tip_does_not_stall_the_chain() -> Res
     cluster.assert_no_reactor_errors();
     cluster.shutdown().await;
     Ok(())
+}
+
+#[tokio::test]
+async fn late_join_reports_startup_failure() -> Result<()> {
+    let mut cluster = ReactorCluster::start_with(2, 1).await?;
+    cluster.seed_addr = "invalid-peer".into();
+    let error = cluster.add_node().await.unwrap_err();
+    assert_eq!(
+        cluster.add_node().await.unwrap_err().to_string(),
+        "cluster has stopped"
+    );
+    assert!(cluster.join_set.is_empty());
+    let message = format!("{error:#}");
+    assert!(message.contains("node 1"), "{message}");
+    assert!(
+        message.contains("Failed to parse persistent peer address"),
+        "{message}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_reports_startup_failure() -> Result<()> {
+    let mut cluster = ReactorCluster::start(2).await?;
+    cluster.seed_addr = "invalid-peer".into();
+    let error = cluster.restart_node(1).await.unwrap_err();
+    assert!(cluster.join_set.is_empty());
+    let message = format!("{error:#}");
+    assert!(message.contains("node 1"), "{message}");
+    assert!(
+        message.contains("Failed to parse persistent peer address"),
+        "{message}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn startup_detects_lost_sender_and_missing_seed_address() {
+    let (tx, ready) = oneshot::channel();
+    drop(tx);
+    let launch = NodeStartup {
+        index: 2,
+        ready,
+        seed: None,
+    };
+    let error = launch
+        .wait(STARTUP_TIMEOUT)
+        .await
+        .expect_err("missing readiness result");
+    assert!(format!("{error:#}").contains("node 2 startup failed: task exited"));
+
+    let (tx, ready) = oneshot::channel();
+    let (addr_tx, seed) = watch::channel(None);
+    drop(addr_tx);
+    let db = Builder::new_local(":memory:").build().await.unwrap();
+    assert!(tx.send(Ok(db.connect().unwrap())).is_ok());
+    let launch = NodeStartup {
+        index: 0,
+        ready,
+        seed: Some(seed),
+    };
+    let error = launch
+        .wait(STARTUP_TIMEOUT)
+        .await
+        .expect_err("missing seed address");
+    assert!(format!("{error:#}").contains("node 0 startup failed: reactor stopped"));
+}
+
+#[tokio::test]
+async fn startup_times_out_when_a_node_never_reports() {
+    let (_tx, ready) = oneshot::channel();
+    let launch = NodeStartup {
+        index: 3,
+        ready,
+        seed: None,
+    };
+    let error = launch
+        .wait(Duration::ZERO)
+        .await
+        .expect_err("startup timeout");
+    assert!(format!("{error:#}").contains("node 3 startup failed: startup timed out"));
 }
