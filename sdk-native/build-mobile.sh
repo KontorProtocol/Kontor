@@ -29,11 +29,24 @@
 #   - iOS:     Xcode (macOS runner)
 #   - Android: Android NDK (ANDROID_NDK_HOME) + `cargo install cargo-ndk`
 #
-# Usage: ./build-mobile.sh [ios|android|all]   (default: all)
+# Usage: ./build-mobile.sh [--skip-generate] [ios|android|all]   (default: all)
 set -euo pipefail
 cd "$(dirname "$0")"
 
-TARGET="${1:-all}"
+generate=true
+if [[ ${1:-} == --skip-generate ]]; then
+  generate=false
+  shift
+fi
+TARGET="${1-all}"
+if (( $# > 1 )) || [[ $TARGET != ios && $TARGET != android && $TARGET != all ]]; then
+  echo "usage: $0 [--skip-generate] [ios|android|all]" >&2
+  exit 1
+fi
+
+# Resolve relative target directories from the same directory as the builds.
+TARGET_DIR="$(cd ../core && cargo metadata --format-version=1 --no-deps \
+  | jq -er '.target_directory | select(type == "string" and length > 0)')"
 
 # Single in-script source of truth for the target lists (binding generation
 # reads the uniffi metadata from a host build, not these). Kept mirrored in
@@ -62,8 +75,8 @@ XCFRAMEWORK=$FRAMEWORK.xcframework
 # Locate the cdylib cargo emitted for a target (it lives at the profile
 # root, or under deps/ depending on cargo version).
 find_cdylib() { # $1 = triple, $2 = extension (so|dylib)
-  local root_path="../core/target/$1/mobile/$LIB.$2"
-  local deps_path="../core/target/$1/mobile/deps/$LIB.$2"
+  local root_path="$TARGET_DIR/$1/mobile/$LIB.$2"
+  local deps_path="$TARGET_DIR/$1/mobile/deps/$LIB.$2"
   if [[ -f "$root_path" ]]; then
     printf '%s\n' "$root_path"
     return 0
@@ -174,16 +187,10 @@ build_android() {
   done
 }
 
-case "$TARGET" in
-  ios | android | all) ;;
-  *)
-    echo "usage: $0 [ios|android|all]" >&2
-    exit 1
-    ;;
-esac
-
-# Generate the bindings once; the builds below don't regenerate them.
-npm run ubrn:generate
+# CI packages the same bindings it already checked for drift and type errors.
+if [[ $generate == true ]]; then
+  npm run ubrn:generate
+fi
 
 case "$TARGET" in
   ios) build_ios ;;

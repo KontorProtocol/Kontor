@@ -71,19 +71,22 @@ the deployment target / minSdk by hand.
 
 ## Building
 
-Binding generation requires `jq` to read Cargo's target-directory metadata.
+Binding generation and packaging require `jq` to read Cargo's target-directory metadata.
 
 ```bash
 # One-time tooling
 cargo install cargo-ndk                 # Android cross-linking
 npm install                             # pulls the `ubrn` CLI (see version note)
 
-# Generate TS/C++ bindings from core/kontor-sdk-native
-npm run ubrn:generate
-
-# Compile native libs (needs Xcode for iOS, ANDROID_NDK_HOME for Android)
+# Generate bindings and compile native libs (Xcode for iOS, ANDROID_NDK_HOME for Android)
 npm run build:mobile            # or: ./build-mobile.sh ios | android
 ```
+
+Both generation and packaging use Cargo's target directory, including
+`CARGO_TARGET_DIR` overrides. Cargo resolves relative paths from `core/`.
+To regenerate just the TS/C++ bindings, run `npm run ubrn:generate`.
+If you've already generated and checked them, use
+`./build-mobile.sh --skip-generate ios` or the equivalent for Android.
 
 Binaries are built with `--profile mobile` (defined in `core/Cargo.toml`):
 release + thin LTO + `codegen-units=1` + stripped symbols. We ship the

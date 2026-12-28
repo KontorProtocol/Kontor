@@ -257,7 +257,8 @@ jobs:
         working-directory: ./sdk-native
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
-        run: ./build-mobile.sh ${{ matrix.name }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/mobile-target
+        run: ./build-mobile.sh --skip-generate ${{ matrix.name }}
       # Surface the shipped artifact sizes (the Android .so sizes can't be
       # measured off-runner without the NDK) and guard against a regression
       # back to the multi-hundred-MB static archives.
