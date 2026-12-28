@@ -15,24 +15,8 @@ export function generateNativeBindings(): void {
   writeFileSync(path.join(dir, "token.ts"), generate(wit));
 }
 
-/**
- * Generate `test/__generated__/counter.ts` from the test counter's WIT —
- * the publish-round-trip regtest deploys the counter wasm from JS and
- * binds the result.
- */
-export function generateCounterBindings(): void {
-  const counterWit = readFileSync(
-    path.join(here, "..", "test-contracts", "counter", "wit", "contract.wit"),
-    "utf8",
-  );
-  const dir = path.join(here, "test", "__generated__");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(path.join(dir, "counter.ts"), generate(counterWit));
-}
-
 export default async function setup(): Promise<void> {
   generateNativeBindings();
-  generateCounterBindings();
   const resultsWit = readFileSync(
     path.join(here, "test/fixtures/call-results.wit"),
     "utf8",

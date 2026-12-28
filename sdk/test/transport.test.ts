@@ -9,21 +9,19 @@ import { ContractAddress } from "../src/canonical/ContractAddress.js";
 import { ContractError, TransportError } from "../src/errors.js";
 import { HolderRef } from "../src/canonical/HolderRef.js";
 import { signet } from "../src/chains.js";
-import type { Account } from "../src/account/index.js";
+import type { Identity } from "../src/identity.js";
 
 /** Throwaway account — `view` never signs, but the option is required. */
-const stubAccount: Account = {
+const stubIdentity: Identity = {
   xOnlyPubKey: "00".repeat(32),
   address: "tb1pstub",
   holderRef: HolderRef.xOnlyPubkey("00".repeat(32)),
-  signMessage: () => Promise.reject(new Error("stub")),
-  signPsbt: () => Promise.reject(new Error("stub")),
 };
 
 function transportWith(fetchImpl: typeof fetch): HttpTransport {
   return new HttpTransport({
     chain: signet,
-    account: stubAccount,
+    identity: stubIdentity,
     url: "http://test/api",
     fetch: fetchImpl,
   });
@@ -50,6 +48,7 @@ test("HttpTransport.view: posts to /contracts/{addr} and returns the Ok value", 
   expect(out).toBe("some(42)");
   expect(seen!.url).toBe("http://test/api/contracts/token_0_0");
   expect(seen!.init.method).toBe("POST");
+  expect(seen!.init.headers).toEqual({ "content-type": "application/json" });
   expect(JSON.parse(seen!.init.body as string)).toEqual({
     expr: "balance(core)",
   });
@@ -149,5 +148,51 @@ test("viewWithContext binds a quote to one read even across a same-height rollba
       TransportError,
     );
     expect(await older.view(contract, wave)).toBe(value);
+  }
+});
+
+test("HTTP reads send configured headers and only optional signer reads accept 404", async () => {
+  const calls: [string, RequestInit | undefined][] = [];
+  const t = new HttpTransport({
+    chain: signet,
+    identity: stubIdentity,
+    url: "http://test/api/",
+    headers: { Authorization: "Bearer test" },
+    fetch: async (url, init) => {
+      calls.push([String(url), init]);
+      return new Response("missing", { status: 404 });
+    },
+  });
+
+  expect(await t.signer("alice")).toBeNull();
+  expect(await t.signerFootprint("alice")).toBeNull();
+  await expect(t.provenance(token)).rejects.toThrow(
+    /provenance returned HTTP 404/,
+  );
+  await expect(t.protocol()).rejects.toThrow(/protocol returned HTTP 404/);
+  expect(calls.map(([url]) => url)).toEqual([
+    "http://test/api/signers/alice",
+    "http://test/api/signers/alice/footprint",
+    "http://test/api/contracts/token_0_0/provenance",
+    "http://test/api/protocol",
+  ]);
+  for (const [, init] of calls) {
+    expect(init?.method).toBe("GET");
+    expect(init?.headers).toEqual({ Authorization: "Bearer test" });
+  }
+});
+
+test("HTTP reads preserve error details and wrap malformed responses", async () => {
+  for (const read of [
+    (t: HttpTransport) => t.signer("alice"),
+    (t: HttpTransport) => t.signerFootprint("alice"),
+    (t: HttpTransport) => t.contractProvenance(token),
+  ]) {
+    const denied = transportWith(async () =>
+      jsonResponse({ error: "unauthorized" }, 403),
+    );
+    await expect(read(denied)).rejects.toThrow(/unauthorized/);
+    const malformed = transportWith(async () => new Response("broken"));
+    await expect(read(malformed)).rejects.toBeInstanceOf(TransportError);
   }
 });
