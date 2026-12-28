@@ -161,7 +161,7 @@ fn write_evidence(directory: &Path, report: &mut Value) {
     }
     let cargo = [
         json!({"reason":"compiler-artifact","target":{"name":"indexer","kind":["lib"]},"profile":{"test":true},"executable":report["binary"]}),
-        json!({"reason":"compiler-artifact","target":{"name":"wasmtime","kind":["lib"]},"package_id":format!("git+https://github.com/wilfreddenton/wasmtime?rev={FORK_REVISION}#wasmtime@51.0.0-kontor.2"),"features":report["wasmtime_features"]["qualification"]}),
+        json!({"reason":"compiler-artifact","target":{"name":"wasmtime","kind":["lib"]},"package_id":format!("git+https://github.com/wilfreddenton/wasmtime?rev={FORK_REVISION}#wasmtime@51.0.2-kontor.2"),"features":report["wasmtime_features"]["qualification"]}),
         json!({"reason":"build-finished","success":true}),
     ];
     write(

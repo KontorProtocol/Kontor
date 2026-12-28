@@ -16,7 +16,7 @@
       "bitcoin_height": "1",
       "checkpoint_hash": "ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB",
       "checkpoint_height": "1",
-      "execution_definition": "4a9a86a792f820baf38907eac0479d85d66d28767e41c904b9abe793f800e919",
+      "execution_definition": "a986bb700b1c3c24533579f0dcfa4a95622813f5697dfafc40c6ae0456f296a9",
       "lineage": "1111111111111111111111111111111111111111111111111111111111111111",
       "protocol_id": "1111111111111111111111111111111111111111111111111111111111111111",
       "receipt_epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -29,7 +29,7 @@
       "bitcoin_height": "2",
       "checkpoint_hash": "ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB",
       "checkpoint_height": "2",
-      "execution_definition": "c6aedae4f468350ee5d33456cad0d6cf10140d30bb879913dedd55a9f0f1ea35",
+      "execution_definition": "76334ccc33e520d83139152eb06cedd9af95ae91e0146a20cc3d94dcaa4517b4",
       "lineage": "2222222222222222222222222222222222222222222222222222222222222222",
       "protocol_id": "2222222222222222222222222222222222222222222222222222222222222222",
       "receipt_epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -42,7 +42,7 @@
       "bitcoin_height": "1",
       "checkpoint_hash": "ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB",
       "checkpoint_height": "1",
-      "execution_definition": "4a9a86a792f820baf38907eac0479d85d66d28767e41c904b9abe793f800e919",
+      "execution_definition": "a986bb700b1c3c24533579f0dcfa4a95622813f5697dfafc40c6ae0456f296a9",
       "lineage": "3333333333333333333333333333333333333333333333333333333333333333",
       "protocol_id": "1111111111111111111111111111111111111111111111111111111111111111",
       "receipt_epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -55,7 +55,7 @@
       "bitcoin_height": "2",
       "checkpoint_hash": "ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB",
       "checkpoint_height": "2",
-      "execution_definition": "c6aedae4f468350ee5d33456cad0d6cf10140d30bb879913dedd55a9f0f1ea35",
+      "execution_definition": "76334ccc33e520d83139152eb06cedd9af95ae91e0146a20cc3d94dcaa4517b4",
       "lineage": "4444444444444444444444444444444444444444444444444444444444444444",
       "protocol_id": "2222222222222222222222222222222222222222222222222222222222222222",
       "receipt_epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -75,7 +75,7 @@
   "native_provenance": {
     "publication": {
       "effective_artifact": {
-        "execution_definition": "4a9a86a792f820baf38907eac0479d85d66d28767e41c904b9abe793f800e919",
+        "execution_definition": "a986bb700b1c3c24533579f0dcfa4a95622813f5697dfafc40c6ae0456f296a9",
         "protocol_id": "1111111111111111111111111111111111111111111111111111111111111111",
         "published_sha256": "c3ef0a875ca946de272ec2da94a09ac3cf1aff3f2479fcae3741f177ac08f14d",
         "sha256": "c3ef0a875ca946de272ec2da94a09ac3cf1aff3f2479fcae3741f177ac08f14d",
@@ -91,7 +91,7 @@
     "unaffected_native_uses_publication": true,
     "upgraded": {
       "effective_artifact": {
-        "execution_definition": "c6aedae4f468350ee5d33456cad0d6cf10140d30bb879913dedd55a9f0f1ea35",
+        "execution_definition": "76334ccc33e520d83139152eb06cedd9af95ae91e0146a20cc3d94dcaa4517b4",
         "protocol_id": "2222222222222222222222222222222222222222222222222222222222222222",
         "published_sha256": "c3ef0a875ca946de272ec2da94a09ac3cf1aff3f2479fcae3741f177ac08f14d",
         "sha256": "c3ef0a875ca946de272ec2da94a09ac3cf1aff3f2479fcae3741f177ac08f14d",

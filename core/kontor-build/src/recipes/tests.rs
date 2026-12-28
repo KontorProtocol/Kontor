@@ -184,12 +184,18 @@ fn current_recipe_inputs_preserve_executor_and_proof_identity_separation() -> Re
     let mut mixed = proof;
     mixed.insert("executor".into(), executor["first"].clone());
     verify_reservations(&root, &mixed)?;
-    // Sharing a version with a proof is safe only with explicit native isolation.
+    // Only the retained executor still shares the first proof's Wasmtime version.
+    let mut retained = retained_executors().remove("first").unwrap();
+    assert_eq!(retained.version, mixed["first"].version);
+    retained.explicit_wasmtime_namespace = true;
+    mixed.insert("retained".into(), retained);
+    verify_reservations(&root, &mixed)?;
     mixed
-        .get_mut("executor")
+        .get_mut("retained")
         .unwrap()
         .explicit_wasmtime_namespace = false;
-    assert!(verify_reservations(&root, &mixed).is_err());
+    let error = verify_reservations(&root, &mixed).unwrap_err();
+    assert!(error.to_string().contains("reserved Wasmtime version"));
     Ok(())
 }
 

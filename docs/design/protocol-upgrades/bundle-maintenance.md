@@ -71,12 +71,15 @@ The builder derives namespaces from graph identities and audits ownership before
 and after linking; sharing a package version does not share a compiled runtime.
 See `KONTOR-NATIVE-NAMESPACE.md` in the pinned Wasmtime fork for patch maintenance.
 
-The current fork merges the released Wasmtime 51.0.0 source and retains three
+The production fork merges the released Wasmtime 51.0.2 source and retains three
 Kontor changes: deterministic lifting fuel, the Pulley logical stack limit,
 and native symbol namespaces. Upstream's hostcall allocation allowance does not
 replace the lifting charge. Its component-to-component copy guard remains
 enabled even when the fork's host-lifting allowance is disabled. Keep those
-two controls distinct when updating the fork. The release also exposes
+two controls distinct when updating the fork. With the allowance enabled, each
+list element costs at least one byte even for zero-sized Rust representations.
+The standalone isolation fixtures below retain their independent historical
+engine versions. Only the production executor graphs use the new fork pin. The release also exposes
 `Trap::HostcallFuelExhausted`; classify the typed trap instead of accepting its
 message as authority. An arbitrary host error with the same text must still
 remain an infrastructure failure.
