@@ -1,12 +1,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use anyhow::Result;
-use bitcoin::{BlockHash, Network, Transaction as BitcoinTransaction};
+use anyhow::{Result, anyhow};
+use bitcoin::{BlockHash, Network, Transaction as BitcoinTransaction, Txid};
 use futures_util::future::BoxFuture;
 use indexer_types::Transaction;
-use tokio::sync::OnceCell;
+use tokio::sync::{OnceCell, mpsc, oneshot};
 
 use super::prepare_executor_startup;
 use crate::database::Writer;
@@ -31,10 +30,13 @@ pub async fn shared_session_factory() -> SessionFactory {
     .clone()
 }
 
+pub(super) type ValidationRequest = (Vec<Txid>, oneshot::Sender<()>);
+pub(super) type ValidationProbe = mpsc::UnboundedSender<ValidationRequest>;
+
 /// Uses the production executor with mock Bitcoin I/O and explicit test pauses.
 pub struct LiteExecutor {
     data_dir: PathBuf,
-    validation_delay: Option<Duration>,
+    pub(super) validation_probe: Option<ValidationProbe>,
 }
 
 impl LiteExecutor {
@@ -96,16 +98,12 @@ impl LiteExecutor {
         Ok((
             Self {
                 data_dir: data_dir.to_path_buf(),
-                validation_delay: None,
+                validation_probe: None,
             },
             session,
             height,
             hash,
         ))
-    }
-
-    pub fn set_validation_delay(&mut self, delay: Duration) {
-        self.validation_delay = Some(delay);
     }
 }
 
@@ -115,12 +113,17 @@ impl Executor for LiteExecutor {
         txs: Vec<BitcoinTransaction>,
         _threshold_sat_per_vb: u64,
     ) -> BoxFuture<'static, Result<Vec<(BitcoinTransaction, TxPolicy)>>> {
-        let delay = self.validation_delay;
+        let probe = self.validation_probe.clone();
         Box::pin(async move {
-            if let Some(delay) = delay
+            if let Some(probe) = probe
                 && !txs.is_empty()
             {
-                tokio::time::sleep(delay).await;
+                let ids = txs.iter().map(BitcoinTransaction::compute_txid).collect();
+                let (release, held) = oneshot::channel();
+                probe
+                    .send((ids, release))
+                    .map_err(|_| anyhow!("validation probe dropped"))?;
+                held.await?;
             }
             Ok(txs.into_iter().map(|tx| (tx, TxPolicy::Accepted)).collect())
         })
