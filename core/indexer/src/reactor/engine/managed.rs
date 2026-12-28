@@ -241,6 +241,7 @@ impl NodeCoordinator {
                 selection: match config.discovery.selector {
                     Selector::Kademlia => PeerSelection::Kademlia,
                     Selector::Random => PeerSelection::Random,
+                    Selector::Score => PeerSelection::Score,
                 },
             },
             readiness_timeout: Duration::from_secs(30),

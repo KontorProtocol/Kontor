@@ -334,7 +334,7 @@ fn consensus_pins_require_engine_roots_and_reject_vm_dependency() -> Result<()> 
             "https://github.com/KontorProtocol/malachite",
             "https://other.invalid/repo",
         ),
-        ("=0.9.0-kontor.1", "0.9.0"),
+        ("=0.9.0-kontor.2", "0.9.0"),
         ("package = \"arc-malachitebft-app-channel\"", "package = 42"),
     ] {
         fs::write(&manifest, original.replacen(before, after, 1))?;

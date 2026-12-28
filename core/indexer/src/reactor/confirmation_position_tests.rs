@@ -8,8 +8,8 @@ use bitcoin::secp256k1::{Keypair, Secp256k1, SecretKey};
 use bitcoin::{Amount, BlockHash, Network, OutPoint, ScriptBuf, Transaction, TxOut, Txid, Witness};
 use indexer_types::{Inst, InstKind, Insts};
 use libsql::{Connection, TransactionBehavior, Value, params};
+use malachitebft_core_types::HeightParams;
 use malachitebft_core_types::Round;
-use malachitebft_engine::host::Next;
 use malachitebft_engine::node::NodeRef;
 use tempfile::TempDir;
 use testlib::sample_provenance;
@@ -142,7 +142,7 @@ async fn assert_successful_write(
 async fn start_decision(
     reactor: &mut Reactor<RuntimeExecutor>,
     value: ConsensusValue,
-) -> Result<(u64, oneshot::Receiver<Next<Ctx>>)> {
+) -> Result<(u64, oneshot::Receiver<HeightParams<Ctx>>)> {
     let height = certified_history::frontier(&reactor.db_conn())
         .await?
         .authenticated_height
@@ -169,7 +169,7 @@ async fn start_decision(
 async fn finish_decision(
     reactor: &mut Reactor<RuntimeExecutor>,
     height: u64,
-    next: oneshot::Receiver<Next<Ctx>>,
+    next: oneshot::Receiver<HeightParams<Ctx>>,
 ) -> Result<Vec<(usize, u64)>> {
     let mut blocks = Vec::new();
     let bitcoin = Client::new(String::new(), String::new(), String::new())?;
@@ -238,9 +238,8 @@ async fn finish_decision(
         }
     }
     reactor.advance().await?;
-    assert!(
-        matches!(next.await?, Next::Start(next_height, _) if next_height == Height::new(height + 1))
-    );
+    next.await?;
+    assert!(reactor.consensus.current_height == Height::new(height + 1));
     Ok(blocks)
 }
 

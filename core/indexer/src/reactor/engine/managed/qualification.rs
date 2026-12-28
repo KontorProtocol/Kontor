@@ -100,7 +100,11 @@ pub(crate) async fn run() -> Result<Value> {
         );
         let mut next_config = configuration(&dir);
         next_config.validator_start = ValidatorStart::Resume;
-        next_config.listen_addr = listener.clone();
+        next_config.listen_addr = listener
+            .rsplit_once("/p2p/")
+            .context("missing listener peer ID")?
+            .0
+            .to_owned();
         ensure!(
             NodeCoordinator::open_database(
                 &next_config,

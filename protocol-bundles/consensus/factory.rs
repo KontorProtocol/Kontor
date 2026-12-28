@@ -5,7 +5,7 @@ use malachitebft_app::types::Keypair;
 use malachitebft_app_channel::{ConsensusContext, NetworkIdentity};
 
 use crate::api::{EngineConfig, EngineError};
-use crate::authority::context;
+use crate::authority::{SigningFailure, context};
 use crate::authority_api::Authority;
 use crate::config::{Config, Prepared};
 use crate::consensus::Ctx;
@@ -24,9 +24,10 @@ pub fn start(config: EngineConfig, authority: Authority) -> Result<Engine, Engin
         // membership proof or creating the engine's WAL and network resources.
         let prepared = Config::prepare(&config, matches!(&authority, Authority::Validator { .. }))?;
         let peer_id = prepared.keypair.public().to_peer_id().to_bytes();
-        let (consensus, proof) = context(authority, config.generation, peer_id)
+        let failure = SigningFailure::default();
+        let (consensus, proof) = context(authority, config.generation, peer_id, failure.clone())
             .map_err(|error| EngineError::Failed(error.to_string()))?;
-        start_prepared(config, prepared, consensus, proof)
+        start_prepared(config, prepared, consensus, proof, failure)
     }))
     .unwrap_or(Err(EngineError::Panicked))
 }
@@ -36,6 +37,7 @@ fn start_prepared(
     prepared: Prepared,
     consensus: ConsensusContext<Ctx>,
     proof: Option<Vec<u8>>,
+    failure: SigningFailure,
 ) -> Result<Engine, EngineError> {
     let identity = match proof {
         Some(proof) => NetworkIdentity::new_validator(
@@ -59,5 +61,6 @@ fn start_prepared(
         owner,
         config.generation,
         prepared.deadline,
+        failure,
     ))
 }

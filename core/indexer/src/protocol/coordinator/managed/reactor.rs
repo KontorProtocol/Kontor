@@ -10,7 +10,7 @@ use malachitebft_app_channel::app::types::PeerId;
 use malachitebft_codec::Codec;
 use malachitebft_core_consensus::{LocallyProposedValue, ProposedValue, Role as ConsensusRole};
 use malachitebft_core_types::{HeightParams, Round, VoteExtensions};
-use malachitebft_engine::host::{Next, SyncedValueOutcome};
+use malachitebft_engine::host::SyncedValueOutcome;
 use malachitebft_proto::Error as ProtoError;
 use malachitebft_sync::RawDecidedValue;
 use prost::Message as ProstMessage;
@@ -20,9 +20,9 @@ use tokio::time::{Instant, timeout_at};
 use super::control::{Control, EngineSlot, Status};
 use super::startup::Configuration;
 use super::types::{
-    Delivery, EngineError, EngineState, Event, HeightParameters, NextHeight, ProposalBytes,
-    ProposalPartBytes, PublishError, ReplyError, ReplyToken, Request, Response, Role, SyncOutcome,
-    SyncedValueBytes, Timeouts, Validator, ValueBytes,
+    Delivery, EngineError, EngineState, Event, HeightParameters, ProposalBytes, ProposalPartBytes,
+    PublishError, ReplyError, ReplyToken, Request, Response, Role, SyncOutcome, SyncedValueBytes,
+    Timeouts, Validator, ValueBytes,
 };
 use crate::consensus::codec::{ProtobufCodec, decode_commit_certificate, encode_synced_value};
 use crate::consensus::{Address, CommitCertificate, Ctx, Height, ValueId, proto};
@@ -327,15 +327,21 @@ fn decode(generation: u64, event: Event) -> Result<(Message, Option<Reply>), Eng
             certificate,
             evidence,
         } => {
-            let (send, pending) = reply(token, None, |next| {
-                Ok(Response::Finalized(match next {
-                    Next::Start(height, value) => NextHeight::Start(parameters(height, value)?),
-                    Next::Restart(height, value) => NextHeight::Restart(parameters(height, value)?),
-                }))
+            let certificate = certificate_decode(&certificate.0)?;
+            let successor = certificate
+                .height
+                .as_u64()
+                .checked_add(1)
+                .ok_or_else(|| malformed("finalized height overflow"))?;
+            let (send, pending) = reply(token, None, move |params| {
+                Ok(Response::Finalized(parameters(
+                    Height::new(successor),
+                    params,
+                )?))
             });
             (
                 Message::Finalized {
-                    certificate: certificate_decode(&certificate.0)?,
+                    certificate,
                     evidence,
                     reply: send,
                 },
@@ -371,6 +377,7 @@ fn decode(generation: u64, event: Event) -> Result<(Message, Option<Reply>), Eng
             )
         }
         Request::SyncedValue {
+            certificate_value_id,
             height,
             round,
             proposer,
@@ -387,6 +394,7 @@ fn decode(generation: u64, event: Event) -> Result<(Message, Option<Reply>), Eng
             });
             (
                 AppMsg::ProcessSyncedValue {
+                    certificate_value_id: ValueId(certificate_value_id),
                     height: Height::new(height),
                     round: Round::from(round),
                     proposer: Address::new(proposer),

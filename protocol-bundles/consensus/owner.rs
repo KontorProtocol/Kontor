@@ -115,6 +115,8 @@ impl Owner {
                 events,
                 requests,
                 net_requests,
+                sync_requests: _,
+                value_admission: _,
             })) => {
                 self.bridge = Some(ChannelBridge::new(
                     self.generation,
@@ -235,7 +237,12 @@ impl Owner {
             result => {
                 auxiliary.dump = None;
                 match result {
-                    Ok(Some(dump)) => Ok(Some(dump.local_node.listen_addr.to_string())),
+                    Ok(Some(dump)) => dump
+                        .local_node
+                        .listen_addr
+                        .with_p2p(dump.local_node.peer_id)
+                        .map(|address| Some(address.to_string()))
+                        .map_err(|_| Error::msg("consensus listener peer ID mismatch")),
                     Ok(None) => bail!("engine network state unavailable"),
                     Err(_) => bail!("engine network state reply closed"),
                 }

@@ -129,14 +129,14 @@ pub struct Config {
         long,
         env = "CONSENSUS_LISTEN_ADDR",
         default_value = "/ip4/127.0.0.1/tcp/26656",
-        help = "Multiaddr for consensus P2P (e.g. /ip4/127.0.0.1/tcp/26656)"
+        help = "TCP multiaddr for consensus P2P (e.g. /ip4/127.0.0.1/tcp/26656)"
     )]
     pub consensus_listen_addr: String,
 
     #[clap(
         long,
         env = "CONSENSUS_PEERS",
-        help = "Comma-separated multiaddrs of persistent consensus peers",
+        help = "Comma-separated TCP consensus peer multiaddrs ending in /p2p/<peer-id>",
         value_delimiter = ','
     )]
     pub consensus_peers: Vec<String>,

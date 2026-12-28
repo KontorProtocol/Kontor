@@ -126,7 +126,7 @@ async fn managed_transport_signs_publishes_and_decides_across_generations() -> R
                                 digest,
                             )
                             .await?;
-                        key.public_key().verify(&digest, &signature)?;
+                        ensure!(key.public_key().verify(&digest, &signature).is_ok());
                         let id = StreamId::new(vec![generation as u8, 1].into());
                         let parts = [
                             ProposalPart::Init(ProposalInit::new(
@@ -199,8 +199,11 @@ async fn managed_transport_signs_publishes_and_decides_across_generations() -> R
                             NilOrVal::Val(value.id()),
                             address,
                         );
-                        key.public_key()
-                            .verify(&vote.to_sign_bytes(), &signature.signature)?;
+                        ensure!(
+                            key.public_key()
+                                .verify(&vote.to_sign_bytes(), &signature.signature)
+                                .is_ok()
+                        );
                         let _ = reply.send(());
                         return Ok(());
                     }

@@ -5,6 +5,8 @@ use crate::api::{
     Delivery, EngineError, EnginePoll, EngineState, MetricsSource, ProposalPartBytes, Publish,
     ReplyError, ReplyToken, Request, Response,
 };
+use crate::authority::SigningFailure;
+use crate::authority_api::SigningError;
 use crate::channel_bridge::Poll;
 use crate::owner::{Owner, State};
 
@@ -17,10 +19,16 @@ pub struct Engine {
     state: EngineState,
     ready: Option<ReplyToken>,
     failure: Option<EngineError>,
+    signing_failure: SigningFailure,
 }
 
 impl Engine {
-    pub(crate) fn from_owner(owner: Owner, generation: u64, deadline: Instant) -> Self {
+    pub(crate) fn from_owner(
+        owner: Owner,
+        generation: u64,
+        deadline: Instant,
+        signing_failure: SigningFailure,
+    ) -> Self {
         Self {
             owner,
             generation,
@@ -28,6 +36,7 @@ impl Engine {
             state: EngineState::Starting,
             ready: None,
             failure: None,
+            signing_failure,
         }
     }
 
@@ -68,7 +77,16 @@ impl Engine {
         }
     }
 
-    fn check_deadline(&mut self) -> Result<(), EngineError> {
+    fn check_running(&mut self) -> Result<(), EngineError> {
+        if self.failure.is_none()
+            && let Some(reason) = self.signing_failure.get()
+        {
+            if matches!(reason, SigningError::Fenced) {
+                self.request_stop()?;
+                return Err(EngineError::Stopping);
+            }
+            self.fail(EngineError::Failed(reason.to_string()));
+        }
         if matches!(
             self.state,
             EngineState::Starting | EngineState::Initializing
@@ -85,7 +103,7 @@ impl Engine {
 
     pub fn poll(&mut self) -> Result<EnginePoll, EngineError> {
         self.guarded(|this| {
-            this.check_deadline()?;
+            this.check_running()?;
             if this.owner.state() == State::Starting {
                 match this.owner.wait_channels(Duration::ZERO) {
                     Ok(false) => return Ok(EnginePoll::Idle),
@@ -131,7 +149,7 @@ impl Engine {
         response: Response,
     ) -> Result<Delivery, EngineError> {
         self.guarded(|this| {
-            this.check_deadline()?;
+            this.check_running()?;
             if matches!(response, Response::Abandon) && this.ready == Some(token) {
                 let error = EngineError::Failed("consensus initialization abandoned".into());
                 this.fail(error.clone());
@@ -169,7 +187,7 @@ impl Engine {
         part: &ProposalPartBytes,
     ) -> Result<Publish, EngineError> {
         self.guarded(|this| {
-            this.check_deadline()?;
+            this.check_running()?;
             if generation != this.generation {
                 return Err(EngineError::StaleGeneration);
             }
@@ -213,6 +231,14 @@ impl Engine {
             // errors never accidentally authorize starting another generation.
             if this.owner.state() == State::Joined {
                 this.state = EngineState::Joined;
+                // The coordinator fences the retiring generation before requesting
+                // shutdown. A late callback may observe that intentional fence.
+                if let Some(reason) = this.signing_failure.get()
+                    && !matches!(reason, SigningError::Fenced)
+                {
+                    this.failure
+                        .get_or_insert_with(|| EngineError::Failed(reason.to_string()));
+                }
             }
             match result {
                 Ok(false) => Ok(false),
@@ -231,7 +257,7 @@ impl Engine {
 
     pub fn request_listen_address(&mut self) -> Result<bool, EngineError> {
         self.guarded(|this| {
-            this.check_deadline()?;
+            this.check_running()?;
             if this.state == EngineState::Starting {
                 return Err(EngineError::NotRunning);
             }
@@ -243,7 +269,7 @@ impl Engine {
 
     pub fn poll_listen_address(&mut self) -> Result<Option<String>, EngineError> {
         self.guarded(|this| {
-            this.check_deadline()?;
+            this.check_running()?;
             if this.state == EngineState::Starting {
                 return Err(EngineError::NotRunning);
             }

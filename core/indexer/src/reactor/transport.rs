@@ -145,7 +145,19 @@ impl Engine {
                 feature = "protocol-qualification",
                 not(kontor_consensus_runtime)
             ))]
-            Backend::Legacy { channels, .. } => Ok(channels.consensus.recv().await.map(Into::into)),
+            Backend::Legacy {
+                channels, handle, ..
+            } => {
+                let message = tokio::select! {
+                    biased;
+                    Ok(()) = handle.safety_hang.changed() => None,
+                    message = channels.consensus.recv() => message,
+                };
+                if let Some(reason) = handle.safety_hang.borrow().as_ref() {
+                    anyhow::bail!("consensus safety halt: {reason}");
+                }
+                Ok(message.map(Into::into))
+            }
             #[cfg(kontor_consensus_runtime)]
             Backend::Managed { engine, .. } => Ok(engine.next().await?),
         }
@@ -201,9 +213,18 @@ impl Engine {
                     not(kontor_consensus_runtime)
                 ))]
                 Backend::Legacy { channels, .. } => {
-                    Ok(NetworkRequest::dump_state(&channels.net_requests)
+                    NetworkRequest::dump_state(&channels.net_requests)
                         .await?
-                        .map(|dump| dump.local_node.listen_addr.to_string()))
+                        .map(|dump| {
+                            dump.local_node
+                                .listen_addr
+                                .with_p2p(dump.local_node.peer_id)
+                                .map(|address| address.to_string())
+                                .map_err(|_| {
+                                    anyhow::Error::msg("consensus listener peer ID mismatch")
+                                })
+                        })
+                        .transpose()
                 }
                 #[cfg(kontor_consensus_runtime)]
                 Backend::Managed { engine, .. } => {

@@ -56,6 +56,11 @@ fn typed_factory_requires_ready_ack_before_running_and_preserves_follower_mode()
     let directory = Directory::new();
     let config = config(&directory);
     let prepared = Config::prepare(&config, false).unwrap();
+    // Pin the Ed25519 identity multiaddress independently of the libp2p helper.
+    assert_eq!(
+        prepared.keypair.public().to_peer_id().to_string(),
+        "12D3KooWRawPbxPtP1eZaJpumGnyWX2DcUyd3RQnydr3eAto4Az7"
+    );
     assert!(!prepared.config.consensus().enabled);
     assert_eq!(
         prepared.keypair.public().to_peer_id().to_bytes(),
@@ -93,6 +98,38 @@ fn typed_factory_requires_ready_ack_before_running_and_preserves_follower_mode()
     assert!(engine.wait_stopped(Duration::from_secs(10)).unwrap());
     assert_eq!(engine.state(), EngineState::Joined);
     assert!(engine.wait_stopped(Duration::ZERO).unwrap());
+}
+
+#[test]
+fn signing_failure_stops_the_owner_even_if_shutdown_races_the_next_poll() {
+    for stop_first in [false, true] {
+        let directory = Directory::new();
+        let mut engine = follower(config(&directory)).unwrap();
+        ready(&mut engine);
+        let reason = SigningError::Storage("write failed".into());
+        let expected = EngineError::Failed(reason.to_string());
+        engine.signing_failure.set(reason).unwrap();
+        if stop_first {
+            engine.request_stop().unwrap();
+        } else {
+            assert_eq!(engine.poll().unwrap_err(), expected);
+        }
+        assert_eq!(engine.state(), EngineState::Stopping);
+        assert_eq!(engine.wait_stopped(Duration::from_secs(10)), Err(expected));
+        assert_eq!(engine.state(), EngineState::Joined);
+    }
+}
+
+#[test]
+fn retiring_signer_can_observe_the_coordinators_fence() {
+    let directory = Directory::new();
+    let mut engine = follower(config(&directory)).unwrap();
+    ready(&mut engine);
+    engine.signing_failure.set(SigningError::Fenced).unwrap();
+    assert_eq!(engine.poll(), Err(EngineError::Stopping));
+    assert_eq!(engine.failure(), None);
+    assert!(engine.wait_stopped(Duration::from_secs(10)).unwrap());
+    assert_eq!(engine.state(), EngineState::Joined);
 }
 
 #[test]

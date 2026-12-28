@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -68,25 +69,44 @@ impl Verifier<Ctx> for VerifierAdapter {
     }
 }
 
+// Malachite records a failed vote as an abstention and can retry. Kontor must
+// instead stop this generation if its durable signer cannot authorize a message.
+pub(crate) type SigningFailure = Arc<OnceLock<SigningError>>;
+
 struct SignerAdapter {
+    failure: SigningFailure,
     generation: u64,
     service: Arc<dyn SigningService>,
 }
 
 impl SignerAdapter {
     async fn sign(&self, request: SigningRequest) -> Result<Signature, Error> {
+        let failure = self.failure.clone();
         let service = Arc::clone(&self.service);
-        let signature = tokio::task::spawn_blocking(move || service.sign(request))
-            .await
-            .map_err(|error| Error::from_source(error.to_string()))?
-            .map_err(Error::from_source)?;
-        Ok(Signature::from_bytes(signature))
+        tokio::task::spawn_blocking(move || {
+            // The async caller can be cancelled during shutdown while the write
+            // still completes. Record its outcome inside the blocking worker.
+            if let Some(reason) = failure.get() {
+                return Err(Error::from_source(reason.to_string()));
+            }
+            catch_unwind(AssertUnwindSafe(|| service.sign(request)))
+                .unwrap_or_else(|_| Err(SigningError::Fault("signing callback panicked".into())))
+                .map(Signature::from_bytes)
+                .map_err(|error| Error::from_source(failure.get_or_init(|| error).to_string()))
+        })
+        .await
+        .map_err(|error| {
+            let reason = self
+                .failure
+                .get_or_init(|| SigningError::Fault(error.to_string()));
+            Error::from_source(reason.to_string())
+        })?
     }
 }
 
 #[async_trait]
 impl Signer<Ctx> for SignerAdapter {
-    async fn sign_vote(&self, vote: Vote) -> Result<SignedVote<Ctx>, Error> {
+    async fn sign_vote(&self, vote: Vote) -> Result<Option<SignedVote<Ctx>>, Error> {
         let step = match vote.typ {
             VoteType::Prevote => VoteStep::Prevote,
             VoteType::Precommit => VoteStep::Precommit,
@@ -106,10 +126,13 @@ impl Signer<Ctx> for SignerAdapter {
             preimage: vote.to_sign_bytes().to_vec(),
         };
         let signature = self.sign(request).await?;
-        Ok(SignedVote::new(vote, signature))
+        Ok(Some(SignedVote::new(vote, signature)))
     }
 
-    async fn sign_proposal(&self, proposal: Proposal) -> Result<SignedProposal<Ctx>, Error> {
+    async fn sign_proposal(
+        &self,
+        proposal: Proposal,
+    ) -> Result<Option<SignedProposal<Ctx>>, Error> {
         let round = proposal.round.as_u32().ok_or_else(Error::new)?;
         let request = SigningRequest::Proposal {
             generation: self.generation,
@@ -121,7 +144,7 @@ impl Signer<Ctx> for SignerAdapter {
             preimage: proposal.to_sign_bytes().to_vec(),
         };
         let signature = self.sign(request).await?;
-        Ok(SignedProposal::new(proposal, signature))
+        Ok(Some(SignedProposal::new(proposal, signature)))
     }
 
     async fn sign_vote_extension(
@@ -156,6 +179,7 @@ pub(crate) fn context(
     authority: Authority,
     generation: u64,
     network_peer_id: Vec<u8>,
+    failure: SigningFailure,
 ) -> Result<(ConsensusContext<Ctx>, Option<Vec<u8>>), SigningError> {
     if generation == 0 {
         return Err(SigningError::InvalidRequest("zero generation".into()));
@@ -193,6 +217,7 @@ pub(crate) fn context(
                     address,
                     Box::new(VerifierAdapter),
                     Box::new(SignerAdapter {
+                        failure,
                         generation,
                         service: signer,
                     }),
@@ -242,9 +267,51 @@ mod tests {
 
     #[test]
     fn follower_has_verifier_but_no_signer_or_validator_proof() {
-        let (context, proof) = context(Authority::Follower, 1, Vec::new()).unwrap();
+        let (context, proof) = context(
+            Authority::Follower,
+            1,
+            Vec::new(),
+            SigningFailure::default(),
+        )
+        .unwrap();
         assert!(context.signer.is_none());
         assert!(proof.is_none());
+    }
+
+    struct Unavailable;
+
+    impl SigningService for Unavailable {
+        fn sign(&self, _: SigningRequest) -> Result<[u8; 64], SigningError> {
+            Err(SigningError::Storage("write failed".into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn durable_signing_error_is_latched_across_vote_retries() {
+        let failure = SigningFailure::default();
+        let signer = SignerAdapter {
+            generation: 1,
+            service: Arc::new(Unavailable),
+            failure: failure.clone(),
+        };
+        let vote = Vote::new_prevote(
+            Height::new(4),
+            Round::ZERO,
+            NilOrVal::Nil,
+            Address::new([1; 20]),
+        );
+        assert!(signer.sign_vote(vote.clone()).await.is_err());
+        assert_eq!(
+            failure.get().unwrap().to_string(),
+            "durable signing storage failed: write failed"
+        );
+        let healthy = service();
+        let retry = SignerAdapter {
+            service: healthy.clone(),
+            ..signer
+        };
+        assert!(retry.sign_vote(vote).await.is_err());
+        assert!(healthy.requests.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -259,6 +326,7 @@ mod tests {
             },
             9,
             peer_id.clone(),
+            SigningFailure::default(),
         )
         .unwrap();
         let proof: ValidatorProof<Ctx> = WireCodec.decode(proof_bytes.unwrap().into()).unwrap();
@@ -285,7 +353,8 @@ mod tests {
             .unwrap()
             .sign_vote(vote.clone())
             .await
-            .unwrap();
+            .unwrap()
+            .expect("configured authority must sign");
         let value = test_fixtures::block();
         let proposal = Proposal::new(
             Height::new(4),
@@ -300,7 +369,8 @@ mod tests {
             .unwrap()
             .sign_proposal(proposal.clone())
             .await
-            .unwrap();
+            .unwrap()
+            .expect("configured authority must sign");
         assert!(
             context
                 .signer

@@ -66,7 +66,7 @@ fn ready_and_finalized_keep_private_replies_until_matching_ack() {
     assert_eq!(cert, certificate());
     assert!(!evidence.is_empty());
     let token = event.reply.unwrap();
-    let response = Response::Finalized(NextHeight::Start(test_params(6)));
+    let response = Response::Finalized(test_params(6));
     let stale = ReplyToken {
         generation: 8,
         ..token
@@ -80,16 +80,43 @@ fn ready_and_finalized_keep_private_replies_until_matching_ack() {
         Err(ReplyError::WrongOperation)
     );
     bridge.respond(token, response.clone()).unwrap();
-    match receiver.try_recv().unwrap() {
-        Next::Start(height, actual) => {
-            assert_eq!((height, actual), height_params(test_params(6)).unwrap())
-        }
-        Next::Restart(..) => panic!("wrong action"),
-    }
+    assert_eq!(
+        receiver.try_recv().unwrap(),
+        height_params(test_params(6)).unwrap().1
+    );
     assert_eq!(
         bridge.respond(token, response),
         Err(ReplyError::UnknownToken)
     );
+}
+
+#[test]
+fn finalized_reply_must_advance_exactly_one_height() {
+    for height in [5, 7] {
+        let mut bridge = Bridge::new(1, 1).unwrap();
+        let (sender, mut receiver) = oneshot::channel();
+        let event = bridge
+            .event(AppMsg::Finalized {
+                certificate: certificate(),
+                extensions: VoteExtensions::default(),
+                evidence: MisbehaviorEvidence {
+                    proposals: Default::default(),
+                    votes: Default::default(),
+                },
+                reply: sender,
+            })
+            .unwrap()
+            .unwrap();
+        let result = bridge.respond(
+            event.reply.unwrap(),
+            Response::Finalized(test_params(height)),
+        );
+        assert!(matches!(result, Err(ReplyError::Malformed(_))));
+        assert_eq!(
+            receiver.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        );
+    }
 }
 
 #[test]
@@ -177,6 +204,7 @@ fn synced_peer_fault_and_local_failure_remain_distinct() {
         let (sender, mut receiver) = oneshot::channel();
         let event = bridge
             .event(AppMsg::ProcessSyncedValue {
+                certificate_value_id: test_fixtures::block().id(),
                 height: Height::new(5),
                 round: Round::ZERO,
                 proposer: Address::new([1; 20]),
@@ -335,12 +363,23 @@ fn history_reply_preserves_input_and_rejects_duplicates_or_out_of_range() {
 }
 
 #[test]
-fn synced_verdict_must_match_height_round_and_proposer() {
-    for (height, round, proposer) in [(5, 2, 1), (6, 2, 1), (5, 3, 1), (5, 2, 2)] {
+fn synced_verdict_must_match_position_proposer_and_certified_value() {
+    for (height, round, proposer, mismatch) in [
+        (5, 2, 1, false),
+        (6, 2, 1, false),
+        (5, 3, 1, false),
+        (5, 2, 2, false),
+        (5, 2, 1, true),
+    ] {
+        let mut certificate_value_id = test_fixtures::block().id();
+        if mismatch {
+            certificate_value_id.0[0] ^= 1;
+        }
         let mut bridge = Bridge::new(1, 1).unwrap();
         let (sender, mut receiver) = oneshot::channel();
         let event = bridge
             .event(AppMsg::ProcessSyncedValue {
+                certificate_value_id,
                 height: Height::new(5),
                 round: Round::new(2),
                 proposer: Address::new([1; 20]),
@@ -361,7 +400,7 @@ fn synced_verdict_must_match_height_round_and_proposer() {
             encode_message(&value).unwrap(),
         )));
         let result = bridge.respond(event.reply.unwrap(), response);
-        if (height, round, proposer) == (5, 2, 1) {
+        if (height, round, proposer) == (5, 2, 1) && !mismatch {
             result.unwrap();
             let SyncedValueOutcome::Verdict(actual) = receiver.try_recv().unwrap() else {
                 panic!("wrong verdict")

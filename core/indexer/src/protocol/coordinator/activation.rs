@@ -220,4 +220,5 @@ impl EraTransition {
 }
 
 #[cfg(test)]
+#[path = "activation/tests.rs"]
 mod tests;

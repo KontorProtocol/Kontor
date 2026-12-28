@@ -130,15 +130,23 @@ async fn maximal_batches_cross_the_signed_gossip_transport() {
         .unwrap()
         .unwrap();
     let publisher = PeerId::from_bytes(&dump.local_node.peer_id.to_bytes()).unwrap();
-    let address = dump.local_node.listen_addr.to_string();
-    assert!(!address.ends_with("/0"));
+    assert!(!dump.local_node.listen_addr.to_string().ends_with("/0"));
+    let address = dump
+        .local_node
+        .listen_addr
+        .with_p2p(dump.local_node.peer_id)
+        .unwrap()
+        .to_string();
     let mut receiver = Peer::start(92, vec![address]).await;
-    let receiver_address = NetworkRequest::dump_state(&receiver.requests)
+    let receiver_node = NetworkRequest::dump_state(&receiver.requests)
         .await
         .unwrap()
         .unwrap()
-        .local_node
-        .listen_addr;
+        .local_node;
+    let receiver_address = receiver_node
+        .listen_addr
+        .with_p2p(receiver_node.peer_id)
+        .unwrap();
     NetworkRequest::add_persistent_peer(&sender.requests, receiver_address)
         .await
         .unwrap()

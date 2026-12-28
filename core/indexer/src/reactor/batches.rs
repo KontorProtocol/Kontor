@@ -7,8 +7,8 @@ use anyhow::{Context, Result, bail, ensure};
 use bitcoin::hashes::Hash;
 use bitcoin::{BlockHash, Txid};
 use malachitebft_app_channel::app::types::{LocallyProposedValue, ProposedValue};
+use malachitebft_core_types::HeightParams;
 use malachitebft_core_types::{Round, Validity};
-use malachitebft_engine::host::Next;
 use metrics::{counter, gauge};
 use tracing::{debug, error, info, warn};
 
@@ -1536,7 +1536,7 @@ impl<E: Executor> Reactor<E> {
     pub(super) async fn handle_finalized(
         &mut self,
         certificate: CommitCertificate<Ctx>,
-        reply: tokio::sync::oneshot::Sender<Next<Ctx>>,
+        reply: tokio::sync::oneshot::Sender<HeightParams<Ctx>>,
     ) -> Result<consensus_state::ConsensusResult> {
         ensure!(
             self.consensus.pending_next_height.is_none(),
