@@ -1,5 +1,6 @@
-use crate::protocol::coordinator::certified_input::CommandKind;
-use crate::reactor::engine::ValidatorStart;
+#[cfg(kontor_consensus_runtime)]
+#[path = "managed_cluster_tests.rs"]
+mod managed_cluster_tests;
 #[path = "ordering_reward_tests.rs"]
 mod ordering_reward_tests;
 #[path = "startup_recovery_tests.rs"]
@@ -30,15 +31,18 @@ use crate::config::DEFAULT_VIEW_GAS_LIMIT;
 use crate::consensus::finality_types::{DecidedBatch, FinalityEvent, StateEvent};
 use crate::consensus::signing::PrivateKey;
 use crate::consensus::{Genesis, Height};
-use crate::database::certified_history;
 use crate::database::receipt_stream::{recovery_boundary, stream_state};
+use crate::database::{Writer, certified_history};
 use crate::keygen;
 use crate::logging;
 use crate::protocol::coordinator::application_closure::WorkItem;
+use crate::protocol::coordinator::certified_input::CommandKind;
 use crate::protocol::coordinator::linked;
 use crate::reactor::certified_fixture;
 use crate::reactor::consensus_state::{ConsensusState, ObservationChannels, certified_startup};
-use crate::reactor::engine::{self, EngineConfig};
+#[cfg(kontor_consensus_runtime)]
+use crate::reactor::engine::NodeCoordinator;
+use crate::reactor::engine::{self, EngineConfig, ValidatorStart};
 use crate::reactor::execution::ExecutionContext;
 use crate::reactor::lite_executor::{
     LiteExecutor, ValidationProbe, ValidationRequest, shared_session_factory,
@@ -50,6 +54,8 @@ use crate::runtime::ownership::adapter::SessionFactory;
 use crate::runtime::ownership::{AsyncGate, OwnerService};
 use crate::runtime::{Decimal, GenesisValidator};
 use crate::test_utils::new_test_db_dir;
+#[cfg(kontor_consensus_runtime)]
+use crate::test_utils::test_genesis;
 use bitcoin::Network;
 use bitcoin::secp256k1::{Keypair, Secp256k1, SecretKey};
 use indexer_types::Event;
@@ -165,7 +171,21 @@ impl NodeStartup {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClusterBackend {
+    Legacy,
+    #[cfg(kontor_consensus_runtime)]
+    Managed,
+}
+
+enum NodeBackend {
+    Legacy,
+    #[cfg(kontor_consensus_runtime)]
+    Managed(Arc<NodeCoordinator>),
+}
+
 struct ReactorCluster {
+    backend: ClusterBackend,
     conns: Vec<Option<Connection>>,
     /// Each node's data directory, owned HERE so it survives the node's task and a
     /// restart can reopen it.
@@ -231,6 +251,27 @@ impl ReactorCluster {
         validation_probe: Option<ValidationProbe>,
         startup_faults: Option<StartupFaults>,
     ) -> Result<Self> {
+        Self::start_cluster(
+            total,
+            initial,
+            ClusterBackend::Legacy,
+            validation_probe,
+            startup_faults,
+        )
+        .await
+    }
+
+    async fn start_cluster(
+        total: usize,
+        initial: usize,
+        backend: ClusterBackend,
+        validation_probe: Option<ValidationProbe>,
+        startup_faults: Option<StartupFaults>,
+    ) -> Result<Self> {
+        ensure!(
+            backend == ClusterBackend::Legacy || startup_faults.is_none(),
+            "fault injection needs legacy channels"
+        );
         logging::setup();
         // Same derivation path operators run in production via `kontor keygen`
         // — fixed master seed gives reproducible test runs.
@@ -274,6 +315,7 @@ impl ReactorCluster {
         let (event_tx, event_rx) = mpsc::channel(1024);
 
         let mut cluster = Self {
+            backend,
             conns: (0..total).map(|_| None).collect(),
             node_dirs,
             node_cancels,
@@ -308,9 +350,17 @@ impl ReactorCluster {
         );
         // Only the seed must bind before its peers start. The first certified
         // block remains the test's evidence of mesh formation.
-        cluster.launch(0..1, true, startup_faults.clone()).await?;
-        cluster.launch(1..initial, true, startup_faults).await?;
+        cluster
+            .launch(0..1, ValidatorStart::Bootstrap, startup_faults.clone())
+            .await?;
+        cluster
+            .launch(1..initial, ValidatorStart::Bootstrap, startup_faults)
+            .await?;
         Ok(cluster)
+    }
+
+    fn live_nodes(&self) -> usize {
+        self.conns.iter().flatten().count()
     }
 
     fn node_conn(&self, i: usize) -> &Connection {
@@ -340,7 +390,7 @@ impl ReactorCluster {
         );
         self.stop_node(i).await;
         self.node_cancels[i] = self.cancel.child();
-        self.launch(i..i + 1, false, None).await
+        self.launch(i..i + 1, ValidatorStart::Resume, None).await
     }
 
     async fn start(n: usize) -> Result<Self> {
@@ -350,12 +400,12 @@ impl ReactorCluster {
     async fn launch(
         &mut self,
         nodes: Range<usize>,
-        first_boot: bool,
+        validator_start: ValidatorStart,
         faults: Option<StartupFaults>,
     ) -> Result<()> {
         ensure!(!self.cancel.signal().is_cancelled(), "cluster has stopped");
         let starts = nodes.map(|i| {
-            self.spawn_node(i, first_boot, faults.clone())
+            self.spawn_node(i, validator_start, faults.clone())
                 .wait(STARTUP_TIMEOUT)
         });
         match try_join_all(starts).await {
@@ -381,9 +431,11 @@ impl ReactorCluster {
     fn spawn_node(
         &mut self,
         i: usize,
-        first_boot: bool,
+        validator_start: ValidatorStart,
         startup_faults: Option<StartupFaults>,
     ) -> NodeStartup {
+        let backend = self.backend;
+        let first_boot = validator_start != ValidatorStart::Resume;
         let (block_tx, node_block_rx) = mpsc::channel(256);
         let (mempool_tx, node_mempool_rx) = mpsc::channel(256);
         let (sim_tx, sim_rx) = mpsc::channel(1);
@@ -427,18 +479,6 @@ impl ReactorCluster {
                 data_dir.join(&db_name).exists() != first_boot,
                 "unexpected database state"
             );
-            let (mut executor, session, resume_height, resume_hash) = LiteExecutor::open(
-                &data_dir,
-                &db_name,
-                mock_btc,
-                &genesis_vals,
-                session_factory,
-                &owner_service,
-            )
-            .await
-            .context("opening certified cluster session")?;
-            executor.validation_probe = validation_probe;
-
             let engine_config = EngineConfig {
                 private_key,
                 // OS-assigned port (no probe/release race). The seed boots with
@@ -446,9 +486,9 @@ impl ReactorCluster {
                 // address and discovers the rest of the cluster.
                 listen_addr: "/ip4/127.0.0.1/tcp/0".to_string(),
                 persistent_peers: peers,
-                data_dir: executor.data_dir(),
+                data_dir: data_dir.clone(),
                 consensus_enabled: true,
-                validator_start: ValidatorStart::Bootstrap,
+                validator_start,
                 discovery: DiscoveryConfig {
                     enabled: true,
                     bootstrap_protocol: BootstrapProtocol::Full,
@@ -459,6 +499,36 @@ impl ReactorCluster {
                     ..Default::default()
                 },
             };
+
+            // A restart must release the previous generation's directory lock
+            // before the coordinator can admit this database again.
+            let (node_backend, writer) = match backend {
+                ClusterBackend::Legacy => {
+                    (NodeBackend::Legacy, Writer::new(&data_dir, &db_name).await?)
+                }
+                #[cfg(kontor_consensus_runtime)]
+                ClusterBackend::Managed => {
+                    let (coordinator, _, writer) = NodeCoordinator::open_database(
+                        &engine_config,
+                        &db_name,
+                        Network::Regtest,
+                        1,
+                        &test_genesis(&genesis_vals),
+                    )
+                    .await?;
+                    (NodeBackend::Managed(coordinator), writer)
+                }
+            };
+            let (mut executor, session, resume_height, resume_hash) = LiteExecutor::open(
+                writer,
+                mock_btc,
+                &genesis_vals,
+                session_factory,
+                &owner_service,
+            )
+            .await
+            .context("opening certified cluster session")?;
+            executor.validation_probe = validation_probe;
 
             let conn = session.conn.clone();
             let context = certified_history::frontier(&conn)
@@ -486,45 +556,52 @@ impl ReactorCluster {
                     .context("cluster recovery")?,
                 "recovery cancelled"
             );
-            let resume_height = execution.last_height;
-            let (_, _, validator_set) = certified_startup(&conn)
-                .await
-                .context("recovering cluster committee")?;
-            let genesis = Genesis { validator_set };
-
-            let engine_output: engine::EngineOutput = engine::start(engine_config)
-                .await
-                .context("starting consensus engine")?
-                .into();
-
-            info!(node = i, address = %engine_output.address, "Engine started");
-
-            let validator_index = genesis
-                .validator_set
-                .validators
-                .iter()
-                .position(|v| v.address == engine_output.address);
-
-            let actor = engine_output.engine.legacy_handle().actor.get_cell();
-            let state = ConsensusState::new(
-                conn.clone(),
-                genesis,
-                engine_output.address,
-                resume_height,
-                engine_output.engine,
-                validator_index,
-                MempoolFeeIndex::new(None),
-            )
-            .await;
-            let mut state = match state {
-                Ok(state) => state,
-                Err(error) => {
-                    // Engine::drop requests a stop, but the actor still owns its WAL.
-                    actor
-                        .wait(Some(Duration::from_secs(5)))
+            let mut state = match &node_backend {
+                #[cfg(kontor_consensus_runtime)]
+                NodeBackend::Managed(coordinator) => {
+                    managed_cluster_tests::start(coordinator, &engine_config, &execution).await?
+                }
+                NodeBackend::Legacy => {
+                    let (_, _, validator_set) = certified_startup(&conn)
                         .await
-                        .context("waiting for failed startup to release consensus")?;
-                    return Err(error.context("creating consensus state"));
+                        .context("recovering cluster committee")?;
+                    let genesis = Genesis { validator_set };
+
+                    let engine_output: engine::EngineOutput = engine::start(engine_config.clone())
+                        .await
+                        .context("starting consensus engine")?
+                        .into();
+
+                    info!(node = i, address = %engine_output.address, "Engine started");
+
+                    let validator_index = genesis
+                        .validator_set
+                        .validators
+                        .iter()
+                        .position(|v| v.address == engine_output.address);
+
+                    let actor = engine_output.engine.legacy_handle().actor.get_cell();
+                    let state = ConsensusState::new(
+                        conn.clone(),
+                        genesis,
+                        engine_output.address,
+                        execution.last_height,
+                        engine_output.engine,
+                        validator_index,
+                        MempoolFeeIndex::new(None),
+                    )
+                    .await;
+                    match state {
+                        Ok(state) => state,
+                        Err(error) => {
+                            // Engine::drop requests a stop, but the actor still owns its WAL.
+                            actor
+                                .wait(Some(Duration::from_secs(5)))
+                                .await
+                                .context("waiting for failed startup to release consensus")?;
+                            return Err(error.context("creating consensus state"));
+                        }
+                    }
                 }
             };
             let fault_tasks = startup_faults.map(|faults| {
@@ -548,6 +625,16 @@ impl ReactorCluster {
                 consensus_listen_addr,
             );
 
+            #[cfg(kontor_consensus_runtime)]
+            let reactor = match node_backend {
+                NodeBackend::Legacy => reactor,
+                NodeBackend::Managed(coordinator) => {
+                    let mut reactor = reactor;
+                    reactor.coordinator = Some(coordinator);
+                    reactor.engine_config = Some(engine_config);
+                    reactor
+                }
+            };
             Ok((conn, reactor, fault_tasks))
         };
         let node = async move {
@@ -615,9 +702,13 @@ impl ReactorCluster {
     }
 
     async fn add_node(&mut self) -> Result<usize> {
+        self.add_node_with(ValidatorStart::Bootstrap).await
+    }
+
+    async fn add_node_with(&mut self, start: ValidatorStart) -> Result<usize> {
         let i = self.node_count;
         ensure!(i < self.node_dirs.len(), "All nodes already started");
-        self.launch(i..i + 1, true, None).await?;
+        self.launch(i..i + 1, start, None).await?;
         self.node_count += 1;
         Ok(i)
     }
@@ -706,10 +797,10 @@ impl ReactorCluster {
     }
 
     /// Wait until a batch is decided and applied by all nodes.
-    /// Cross-checks: decided_rx (DecidedBatch), state_rx (BatchApplied × node_count),
-    /// event_rx (Event::BatchProcessed × node_count).
+    /// Cross-checks: decided_rx (DecidedBatch), state_rx (BatchApplied × live nodes),
+    /// event_rx (Event::BatchProcessed × live nodes).
     async fn wait_for_batch(&mut self, anchor_height: u64, timeout: Duration) -> BatchResult {
-        let n = self.node_count;
+        let n = self.live_nodes();
         let mut decided = false;
         let mut consensus_height = None;
         let mut state_count = 0;
@@ -791,10 +882,10 @@ impl ReactorCluster {
     }
 
     /// Wait until a block is decided, processed by all nodes, and events emitted.
-    /// Cross-checks: decided_rx (Value::Block), state_rx (BlockProcessed × node_count),
-    /// event_rx (Event::Processed × node_count).
+    /// Cross-checks: decided_rx (Value::Block), state_rx (BlockProcessed × live nodes),
+    /// event_rx (Event::Processed × live nodes).
     async fn wait_for_block(&mut self, height: u64, timeout: Duration) -> BlockResult {
-        let n = self.node_count;
+        let n = self.live_nodes();
         let mut decided = false;
         let mut state_count = 0;
         let mut event_count = 0;
@@ -849,7 +940,7 @@ impl ReactorCluster {
             .await;
         assert_eq!(result.state_events.iter().filter(|event| matches!(event,
             StateEvent::RollbackExecuted { to_anchor, .. } if *to_anchor == surviving_height + 1
-        )).count(), self.node_count);
+        )).count(), self.live_nodes());
         assert_eq!(
             result
                 .events
@@ -858,7 +949,7 @@ impl ReactorCluster {
                     Event::Rolledback { height } if *height == surviving_height
                 ))
                 .count(),
-            self.node_count
+            self.live_nodes()
         );
         result
     }
@@ -906,7 +997,7 @@ impl ReactorCluster {
                     height: h,
                     checkpoint,
                     ..
-                } if *h == height => Some(*checkpoint),
+                } if *h == height => *checkpoint,
                 _ => None,
             })
             .collect();

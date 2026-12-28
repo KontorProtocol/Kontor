@@ -1,4 +1,3 @@
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow};
@@ -35,24 +34,17 @@ pub(super) type ValidationProbe = mpsc::UnboundedSender<ValidationRequest>;
 
 /// Uses the production executor with mock Bitcoin I/O and explicit test pauses.
 pub struct LiteExecutor {
-    data_dir: PathBuf,
     pub(super) validation_probe: Option<ValidationProbe>,
 }
 
 impl LiteExecutor {
-    pub fn data_dir(&self) -> PathBuf {
-        self.data_dir.clone()
-    }
-
     pub async fn open(
-        data_dir: &Path,
-        db_name: &str,
+        writer: Writer,
         mock_bitcoin: Arc<Mutex<MockBitcoin>>,
         genesis_validators: &[GenesisValidator],
         factory: SessionFactory,
         service: &OwnerService,
     ) -> Result<(Self, LinkedSession, u64, Option<BlockHash>)> {
-        let writer = Writer::new(data_dir, db_name).await?;
         let parameters = test_genesis(genesis_validators);
         let genesis = (
             decimal_to_string(parameters.sigma_min),
@@ -97,7 +89,6 @@ impl LiteExecutor {
         bootstrap::complete(service, &session, Network::Regtest, &baseline).await?;
         Ok((
             Self {
-                data_dir: data_dir.to_path_buf(),
                 validation_probe: None,
             },
             session,
