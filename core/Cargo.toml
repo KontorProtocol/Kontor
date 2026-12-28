@@ -87,10 +87,10 @@ tracing-subscriber = { version = "=0.3.24", features = ["env-filter"] }
 ts-rs = { version = "=12.0.1", features = ["format"] }
 
 # Malachite BFT consensus
-malachitebft-app-channel = { git = "https://github.com/KontorProtocol/malachite", rev = "a0282495d705f8e792560cb886554ad3addb4644", version = "=0.9.0-kontor.2", package = "arc-malachitebft-app-channel" }
+malachitebft-app-channel = { git = "https://github.com/KontorProtocol/malachite", rev = "5551712b6b15094b03bdf3ec57c5b97fc15c96dc", version = "=0.9.0-kontor.2", package = "arc-malachitebft-app-channel" }
 
 [patch.crates-io]
-if-watch = { git = "https://github.com/KontorProtocol/malachite", rev = "a0282495d705f8e792560cb886554ad3addb4644", version = "=3.2.2" }
+if-watch = { git = "https://github.com/KontorProtocol/malachite", rev = "5551712b6b15094b03bdf3ec57c5b97fc15c96dc", version = "=3.2.2" }
 wasmtime = { git = "https://github.com/wilfreddenton/wasmtime", rev = "7c633a16f5ef9a3576dfa60eff85629fad7507e1", version = "=51.0.2-kontor.2" }
 psm = { path = "vendor/psm" }
 wit-bindgen = { path = "vendor/wit-bindgen" }

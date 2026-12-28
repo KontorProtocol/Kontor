@@ -51,6 +51,14 @@ Use this maintenance sequence after changing prelaunch P1:
 4. If coordinator inputs changed, run `tools/kontor freeze-consensus --write`.
    Inspect changed inventories and identities, then run focused and linked tests.
 
+Kontor validators use TCP with Noise and Yamux. DNS resolution remains enabled.
+Use TCP listen and peer addresses. Even one QUIC entry in a mixed persistent
+peer list prevents startup. A validator using QUIC must move to TCP
+before upgrading. The Malachite fork offers QUIC through its optional `quic`
+feature. Keep it disabled in linked bundles because libp2p's QUIC provider
+introduces native AWS-LC symbols outside the bundle namespace. Enabling that
+transport requires a separately qualified provider with symbol isolation.
+
 Malachite 0.9.0 requires a peer ID on each persistent address. Use the full
 dial address from the seed's status, ending in `/p2p/<peer-id>`. Keep the bind
 address transport-only. Verify peer IDs against the intended operator keys
