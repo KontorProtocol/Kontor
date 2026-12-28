@@ -464,11 +464,11 @@ impl ReactorCluster {
         let mock_btc = self.mock_bitcoin.clone();
         let session_factory = self.session_factory.clone();
         let validation_probe = self.validation_probe.clone();
-        let observation = ObservationChannels {
-            decided_tx: self.decided_tx.clone(),
-            finality_tx: self.finality_tx.clone(),
-            state_tx: self.state_tx.clone(),
-        };
+        let observation = ObservationChannels::new(
+            self.decided_tx.clone(),
+            self.finality_tx.clone(),
+            self.state_tx.clone(),
+        );
         let etx = self.event_tx.clone();
         let reactor_errors = self.reactor_errors.clone();
         let owner_service = OwnerService::new();

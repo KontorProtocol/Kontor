@@ -58,7 +58,7 @@ pub(crate) fn build_replay_queue(
     //     drain holds every batch aside until the tip reaches its anchor, so a batch
     //     at a lower anchor runs first regardless of consensus height. That order is
     //     a shared input `(anchor_height, consensus_height)` — the same one
-    //     `check_finality` renders its verdict in — so every node computes the same
+    //     finality verdict is rendered in — so every node computes the same
     //     drops. Walking in QUEUE order instead (replay-set-first, survivors behind)
     //     was node-local: a lagging node orders a survivor differently from a node
     //     that already executed the height, so the two kept different tx sets from
