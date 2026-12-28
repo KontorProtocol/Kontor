@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-version=v31.1
+version=v32.1
 platform="$RUNNER_OS-$RUNNER_ARCH"
 case "$platform" in
-  Linux-ARM64) digest=d598ec665f0e0accb16038c434530c0aa05c736e564952efb8214df27d291a19 ;;
-  Linux-X64)   digest=4a70892dd156cf222e65303c0ea2872fa04ef967077e4c454913f25c475e8b49 ;;
-  macOS-ARM64) digest=589422b7f2d73c3f23a51082dfaa26aaa862e0ae3439c94c66472c7880d9d1c4 ;;
+  Linux-ARM64) digest=b1f71c48a325914f1322ba9465501f8a998b4b84c14e7f97cc6d48f245aac48c ;;
+  Linux-X64)   digest=35ea47952814a48235759fa46727ec48d8b922a54de51580e4da7dab589f9db8 ;;
+  macOS-ARM64) digest=b3aefb2919e55205be9631e9360eea1c2dbd132c290e8dd739db6c0fd267f809 ;;
   *) echo "Unsupported Bitcoin runner $platform" >&2; exit 1 ;;
 esac
 

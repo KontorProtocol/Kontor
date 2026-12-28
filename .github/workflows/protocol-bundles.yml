@@ -136,7 +136,7 @@ jobs:
         run: cargo test --locked --manifest-path core/kontor-build/Cargo.toml --test linker_wrapper --test object_tools -j2 -- --include-ignored
       - name: Install node dependencies (macOS)
         if: runner.os == 'macOS'
-        run: brew install boost libevent zeromq
+        run: brew install boost zeromq
       - uses: docker/setup-buildx-action@v4
         if: runner.os == 'Linux'
       - name: Build node qualification image

@@ -62,12 +62,12 @@ queries.
 
 MacOS:
 ```bash
-brew install cmake pkgconf libevent boost zmq brotli
+brew install cmake pkgconf boost zeromq brotli
 ```
 
 Ubuntu:
 ```bash
-sudo apt install cmake pkgconf libevent-dev libboost-all-dev libzmq3-dev brotli
+sudo apt install cmake pkgconf libboost-all-dev libzmq3-dev brotli
 ```
 
 If rust tooling is not installed follow steps from [rust-lang.org](https://rust-lang.org/tools/install/)
@@ -84,15 +84,17 @@ cargo install cargo-expand --version 1.0.127 --locked
 
 ### Compile Bitcoin
 
-The integration tests need `bitcoind` on your `PATH`. To match the [CI Bitcoin build](.github/workflows/build-bitcoin.yml), install the dependencies above and build Bitcoin Core v31.1 with ZMQ enabled.
+The integration tests need `bitcoind` on your `PATH`. To match the [CI Bitcoin build](.github/workflows/build-bitcoin.yml), install the dependencies above and build Bitcoin Core v32.1 with ZMQ enabled.
 
 ```bash
-git clone --depth 1 --branch v31.1 https://github.com/bitcoin/bitcoin.git
+git clone --depth 1 --branch v32.1 https://github.com/bitcoin/bitcoin.git
 cmake -S bitcoin -B bitcoin/build -DENABLE_WALLET=OFF -DENABLE_IPC=OFF -DWITH_ZMQ=ON
 cmake --build bitcoin/build
 export PATH="$PWD/bitcoin/build/bin:$PATH"
 bitcoind --version
 ```
+
+Bitcoin Core v32.1 accepts 16 simultaneous RPC connections by default. Kontor's regtest harness sets `rpcmaxconnections=128` because several validators share one daemon and fetch blocks in parallel. If you run a shared Bitcoin node separately, size its RPC limit for the combined client pools.
 
 ### Run Tests
 
