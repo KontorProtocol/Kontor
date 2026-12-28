@@ -168,13 +168,8 @@ jobs:
         if: runner.os == 'macOS' && matrix.profile == 'release'
         with:
           node-version: ${{ steps.sdk-node.outputs.version }}
-      - name: Download Bitcoin for linked SDK smoke
+      - uses: ./.github/actions/setup-bitcoin
         if: runner.os == 'macOS' && matrix.profile == 'release'
-        run: |
-          curl --fail -L -o bitcoin.zip "https://github.com/KontorProtocol/Kontor/releases/download/bitcoin-v31.1/bitcoin-${{ runner.os }}-${{ runner.arch }}.zip"
-          unzip bitcoin.zip -d bitcoin-bin
-          chmod +x bitcoin-bin/*
-          echo "${{ github.workspace }}/bitcoin-bin" >> "$GITHUB_PATH"
       - name: Linked SDK regtest smoke
         if: runner.os == 'macOS' && matrix.profile == 'release'
         timeout-minutes: 8

@@ -76,36 +76,23 @@ Host builds use Rust 1.100.0, pinned in CI and the linked-node builder. Install 
 
 Reproducible contract and SDK component generation also uses Rust 1.100.0, through the published image pinned in `tools/build.json`. Keep the host and reproducible build compiler versions aligned when upgrading Rust, regenerate the outputs, and verify them with `./tools/kontor build --check`. Host selection stays explicit so local toolchain overrides cannot silently replace the compiler pinned inside the build container.
 
-Add wasm compile target:
-```bash
-rustup target add wasm32-unknown-unknown
-```
+Install the macro expansion tool used by the workspace tests. The pinned build image supplies `wasm-opt` for contract builds.
 
-Install cargo components
 ```bash
-cargo install cargo-expand wasm-opt
+cargo install cargo-expand --version 1.0.127 --locked
 ```
 
 ### Compile Bitcoin
 
-A local copy of `bitcoind` is required to run all tests successfully.
+The integration tests need `bitcoind` on your `PATH`. To match the [CI Bitcoin build](.github/workflows/build-bitcoin.yml), install the dependencies above and build Bitcoin Core v31.1 with ZMQ enabled.
 
-Install dependencies for compiling Bitcoin:
-
-Clone Bitcoin:
 ```bash
-git clone https://github.com/bitcoin/bitcoin.git
-cd bitcoin
-git checkout v30.0
+git clone --depth 1 --branch v31.1 https://github.com/bitcoin/bitcoin.git
+cmake -S bitcoin -B bitcoin/build -DENABLE_WALLET=OFF -DENABLE_IPC=OFF -DWITH_ZMQ=ON
+cmake --build bitcoin/build
+export PATH="$PWD/bitcoin/build/bin:$PATH"
+bitcoind --version
 ```
-
-Compile Bitcoin:
-```bash
-cmake -B build -DENABLE_WALLET=OFF -DENABLE_IPC=OFF -DWITH_ZMQ=ON
-cmake --build build
-```
-
-Compiled binaries including `bitcoind` are located in `build/bin`. **This directory must be on your `$PATH` when running tests.**
 
 ### Run Tests
 
@@ -121,7 +108,7 @@ Long running tests are ignored by default. To run them, use the `--ignored` or `
 
 ## Docker
 
-Build the Alpine-based image:
+The runtime image uses Debian trixie-slim. Build it from the repository root.
 ```bash
 docker build -t kontor-indexer .
 ```
