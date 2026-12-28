@@ -6,6 +6,7 @@ mod bls_key_derivation_and_registration;
 mod bls_publisher_pays;
 mod bls_replay_protection;
 mod bls_user_registry;
+mod card_machine_contract;
 mod compose;
 mod counter_contract;
 mod crypto_contract;
@@ -53,6 +54,21 @@ async fn regtest_file_storage() -> anyhow::Result<()> {
     let mut runtime = shared_cluster::build_runtime(&cluster).await?;
     file_storage::test_file_storage_regtest_e2e(&mut runtime).await?;
     file_storage::test_file_storage_regtest(&mut runtime).await?;
+    cluster.teardown().await
+}
+
+#[tokio::test]
+async fn regtest_card_machine() -> anyhow::Result<()> {
+    if std::env::var("REGTEST").is_err() {
+        return Ok(());
+    }
+    // Dedicated cluster: the test decides when blocks are mined. A ticket is
+    // revealable one block after its purchase and expires 144 blocks later, so
+    // the shared cluster's auto-miner (and its other tests) cannot be running.
+    let cluster = RegTesterCluster::setup(3, 16, 1).await?;
+    cluster.pause_auto_miner().await;
+    let mut runtime = shared_cluster::build_runtime(&cluster).await?;
+    card_machine_contract::test_card_machine_contract(&mut runtime).await?;
     cluster.teardown().await
 }
 

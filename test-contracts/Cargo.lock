@@ -61,6 +61,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "card-machine"
+version = "0.1.0"
+dependencies = [
+ "built-in-types",
+ "stdlib",
+]
+
+[[package]]
+name = "card-sniper"
+version = "0.1.0"
+dependencies = [
+ "built-in-types",
+ "stdlib",
+]
+
+[[package]]
 name = "counter"
 version = "0.1.0"
 dependencies = [
