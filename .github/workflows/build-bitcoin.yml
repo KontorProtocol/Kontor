@@ -4,7 +4,8 @@ on:
   workflow_dispatch:
 
 env:
-  BITCOIN_VERSION: v31.1
+  BITCOIN_VERSION: v32.1
+  BITCOIN_COMMIT: f0de87f040621468b956f01f526a43a010310501
 
 jobs:
   build:
@@ -23,22 +24,19 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             cmake build-essential pkg-config \
-            libevent-dev libboost-dev \
+            libboost-dev \
             libzmq3-dev
 
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
-        # Explicit `libevent` + `pkgconf` per the v31.1 macOS build doc.
-        # When the runner image changes Homebrew's libevent ABI version
-        # (e.g. 2.1.7 → 2.1.8), the resulting binary's dyld path bumps with
-        # it; rerun this workflow on the new image to refresh the release.
-        run: brew install boost pkgconf libevent zeromq
+        run: brew install boost pkgconf zeromq
 
       - name: Build Bitcoin Core ${{ env.BITCOIN_VERSION }}
         run: |
           git clone https://github.com/bitcoin/bitcoin.git \
-            --depth 1 --branch ${{ env.BITCOIN_VERSION }}
+            --depth 1 --branch "$BITCOIN_VERSION"
           cd bitcoin
+          test "$(git rev-parse HEAD)" = "$BITCOIN_COMMIT"
           cmake -B build \
             -DENABLE_WALLET=OFF \
             -DENABLE_IPC=OFF \
@@ -47,8 +45,12 @@ jobs:
 
       - name: Verify build
         run: |
-          ls -la bitcoin/build/bin/
-          bitcoin/build/bin/bitcoind --version
+          for tool in bitcoind bitcoin-cli; do
+            version=$(bitcoin/build/bin/"$tool" --version)
+            first_line=${version%%$'\n'*}
+            echo "$first_line"
+            [[ "$first_line " == *"version $BITCOIN_VERSION "* ]]
+          done
 
       - name: Upload binaries
         uses: actions/upload-artifact@v7
