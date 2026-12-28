@@ -45,6 +45,15 @@ matrices. The `core/` rule intentionally includes SDK crates in that shared
 workspace and tooling used by the executor/qualification builds. Updating an
 unrelated package inside a shared lockfile still selects qualification.
 
+The tooling tests also compare the managed consensus and executor source
+inventories with the checkout, including new and deleted files. They use the
+local package paths recorded in each definition, so the check runs without
+fetching the node dependency graph. A failure names the stale path. Use
+`tools/kontor freeze-consensus` or `tools/kontor freeze-execution <graph>`
+to verify the full Cargo resolution before following the
+[bundle maintenance procedure](design/protocol-upgrades/bundle-maintenance.md).
+Released executor definitions remain bound to their release digest.
+
 Adding a dependency or crate within a covered build tree needs no selector
 change. A new workspace outside the covered paths needs a rule if it becomes
 an executor or qualification input. Source-path selection still uses the full

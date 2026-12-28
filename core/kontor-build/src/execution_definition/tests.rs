@@ -1,4 +1,6 @@
 use super::*;
+use crate::protocol::identity::DefinitionReference;
+use crate::source_walk::{compare, local_manifest};
 use std::os::unix::fs::symlink;
 use tempfile::tempdir;
 
@@ -299,5 +301,97 @@ fn json_requests_resolve_relative_metadata_from_the_caller_directory() -> Result
         cwd: dir.path().into(),
     })?;
     assert_eq!(value, json!(hex::encode(expected)));
+    Ok(())
+}
+
+fn check_sources(root: &Path, manifest: &Path) -> Result<()> {
+    let bytes = fs::read(manifest.with_file_name("definition.bin"))?;
+    let binding = manifest.with_file_name("protocol-release.json");
+    if binding.try_exists()? {
+        let release: ProtocolRelease = serde_json::from_slice(&fs::read(binding)?)?;
+        ensure!(
+            hex::encode(Sha256::digest(&bytes)) == release.definition_sha256,
+            "released protocol definition changed"
+        );
+        return Ok(());
+    }
+
+    let reference = DefinitionReference::decode(&bytes)?;
+    let mut locals = Vec::new();
+    for feature in &reference.features {
+        if let Some(value) = feature.strip_prefix("effective-manifest:") {
+            let (name, _) = value
+                .rsplit_once(':')
+                .context("invalid local manifest feature")?;
+            locals.push(local_manifest(root, name)?);
+        }
+    }
+    let sources = source_inventory(root, manifest, &locals)?;
+    let expected = reference
+        .sources
+        .iter()
+        .map(|source| (source.path.clone(), hex::encode(source.digest)))
+        .collect();
+    compare(&expected, &sources)?;
+    let lock = manifest.with_file_name("Cargo.lock");
+    ensure!(
+        reference.locks.len() == 1
+            && reference.locks[0].path == relative(root, &lock)?
+            && hex::encode(reference.locks[0].digest) == sha256(&lock)?,
+        "stale executor lock digest"
+    );
+    ensure!(
+        reference.build_policy == <[u8; 32]>::from(Sha256::digest(POLICY)),
+        "stale build policy"
+    );
+    Ok(())
+}
+
+#[test]
+fn executor_source_inventories_are_current() -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()?;
+    for graph in ["first", "second", "observer"] {
+        let manifest = root.join(format!("protocol-bundles/executor-{graph}/Cargo.toml"));
+        check_sources(&root, &manifest)
+            .with_context(|| format!("check tools/kontor freeze-execution {graph}"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn executor_check_distinguishes_source_drift_from_release_drift() -> Result<()> {
+    let temp = tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let (manifest, data) = fixture(&root)?;
+    let bytes = reference(&root, &manifest, &data)?;
+    let definition = manifest.with_file_name("definition.bin");
+    fs::write(&definition, &bytes)?;
+    check_sources(&root, &manifest)?;
+    let runtime = root.join("core/indexer/src/runtime");
+    fs::create_dir_all(runtime.join("pool"))?;
+    fs::write(runtime.join("pool/node.rs"), "node only")?;
+    check_sources(&root, &manifest)?;
+    let source = runtime.join("semantics.rs");
+    fs::write(&source, "changed")?;
+    assert!(check_sources(&root, &manifest).is_err());
+    fs::remove_file(&source)?;
+    assert!(check_sources(&root, &manifest).is_err());
+    fs::write(&source, "execution rules")?;
+    check_sources(&root, &manifest)?;
+    let lock = manifest.with_file_name("Cargo.lock");
+    fs::write(&lock, "changed")?;
+    assert!(check_sources(&root, &manifest).is_err());
+    fs::write(&lock, "locked inputs")?;
+    fs::write(root.join("core/indexer/src/runtime/new.rs"), "new")?;
+    assert!(check_sources(&root, &manifest).is_err());
+    fs::write(
+        manifest.with_file_name("protocol-release.json"),
+        json!({"definition_sha256":hex::encode(Sha256::digest(&bytes))}).to_string(),
+    )?;
+    check_sources(&root, &manifest)?;
+    fs::write(definition, b"changed")?;
+    assert!(check_sources(&root, &manifest).is_err());
     Ok(())
 }

@@ -11,8 +11,9 @@ use sha2::{Digest, Sha256};
 
 use crate::canonical_json::{Style, encode};
 use crate::container::sha256;
-use crate::execution_definition::{anchor_metadata, resolve};
+use crate::execution_definition::anchor_metadata;
 use crate::provenance::{consensus_sources, local_source_files};
+use crate::source_walk::{IGNORED, files, resolve};
 
 const ROOTS: &[&str] = &[
     "bitcoin", "bytes", "libsql", "prost", "serde", "sha2", "sha3", "tokio",
@@ -41,6 +42,7 @@ const GRAPH: &str = "protocol-bundles/consensus-first/Cargo.toml";
 const BUILD_INPUTS: &[&str] = &[
     "core/kontor-build/src/node_build.rs",
     "core/kontor-build/src/provenance.rs",
+    "core/kontor-build/src/source_walk.rs",
     "core/kontor-build/src/bin/kontor-node-rustc.rs",
     "core/kontor-build/src/recipes.rs",
 ];
@@ -213,41 +215,45 @@ fn add(sources: &mut Sources, root: &Path, path: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn visit(
-    sources: &mut Sources,
-    root: &Path,
-    directory: &Path,
-    ancestors: &mut BTreeSet<PathBuf>,
-) -> Result<()> {
-    let resolved = directory.canonicalize()?;
-    relative(root, &resolved)?;
-    ensure!(
-        ancestors.insert(resolved.clone()),
-        "cyclic coordinator source directory"
-    );
-    let mut paths = fs::read_dir(directory)?
-        .map(|entry| entry.map(|e| e.path()))
-        .collect::<std::io::Result<Vec<_>>>()?;
-    paths.sort();
-    for path in paths {
-        if path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .is_some_and(|s| ["target", ".git", ".build-cache", "__pycache__"].contains(&s))
-        {
-            continue;
-        }
-        let metadata = fs::metadata(&path)?;
-        if metadata.is_dir() {
-            visit(sources, root, &path, ancestors)?;
-        } else {
-            ensure!(metadata.is_file(), "unsupported coordinator input");
-            add(sources, root, &path)?;
+fn coordinator_sources(root: &Path, locals: &[PathBuf]) -> Result<Sources> {
+    let mut sources = Sources::new();
+    for directory in TREES
+        .iter()
+        .map(|path| root.join(path))
+        .chain(locals.iter().cloned())
+    {
+        for path in files(&directory, root, IGNORED, &[])? {
+            add(&mut sources, root, &path)?;
         }
     }
-    ancestors.remove(&resolved);
-    Ok(())
+    for file in FILES {
+        add(&mut sources, root, &root.join(file))?;
+    }
+    Ok(sources)
 }
+
+fn local_directories(
+    root: &Path,
+    graph: &Graph<'_>,
+    selected: &BTreeSet<String>,
+) -> Result<Vec<PathBuf>> {
+    let mut directories = Vec::new();
+    for id in selected {
+        let package = graph.package(id)?;
+        if source(package)?.is_none() {
+            let manifest = resolve(Path::new(text(package, "manifest_path")?))?;
+            relative(root, &manifest)?;
+            directories.push(
+                manifest
+                    .parent()
+                    .context("invalid manifest path")?
+                    .to_owned(),
+            );
+        }
+    }
+    Ok(directories)
+}
+
 pub fn coordinator(root: &Path, metadata: &Value, lock: &Value) -> Result<Value> {
     let root = root.canonicalize()?;
     let graph = Graph::new(metadata, lock)?;
@@ -280,25 +286,7 @@ pub fn coordinator(root: &Path, metadata: &Value, lock: &Value) -> Result<Value>
         "missing consensus dependency roots"
     );
     let selected = graph.closure(&roots)?;
-    let mut sources = Sources::new();
-    for tree in TREES {
-        visit(&mut sources, &root, &root.join(tree), &mut BTreeSet::new())?;
-    }
-    for file in FILES {
-        add(&mut sources, &root, &root.join(file))?;
-    }
-    for id in &selected {
-        let package = graph.package(id)?;
-        if source(package)?.is_none() {
-            let manifest = resolve(Path::new(text(package, "manifest_path")?))?;
-            visit(
-                &mut sources,
-                &root,
-                manifest.parent().context("invalid manifest path")?,
-                &mut BTreeSet::new(),
-            )?;
-        }
-    }
+    let sources = coordinator_sources(&root, &local_directories(&root, &graph, &selected)?)?;
     let edges = direct
         .iter()
         .filter(|dep| dep["pkg"].as_str().is_some_and(|id| roots.contains(id)))
@@ -329,7 +317,13 @@ pub fn graph_reference(root: &Path, metadata: &Value, lock: &Value, label: &str)
         "managed definition requires the consensus-{label} graph"
     );
     let selected = graph.closure(&BTreeSet::from([id.into()]))?;
-    let mut sources = consensus_sources(&root)?
+    let sources = graph_sources(&root, &local_directories(&root, &graph, &selected)?)?;
+    Ok(
+        json!({"root":graph.identity(&root,id)?,"sources":sources,"dependencies":graph.dependencies(&root,&selected)?}),
+    )
+}
+fn graph_sources(root: &Path, locals: &[PathBuf]) -> Result<Sources> {
+    let mut sources = consensus_sources(root)?
         .into_iter()
         .map(|(path, hash)| {
             Ok((
@@ -338,20 +332,24 @@ pub fn graph_reference(root: &Path, metadata: &Value, lock: &Value, label: &str)
             ))
         })
         .collect::<Result<Sources>>()?;
-    for id in &selected {
-        let package = graph.package(id)?;
-        if source(package)?.is_none() {
-            let manifest = Path::new(text(package, "manifest_path")?).canonicalize()?;
-            relative(&root, &manifest)?;
-            for path in local_source_files(manifest.parent().context("invalid manifest")?, &root)? {
-                sources.insert(relative(&root, &path)?, sha256(&path)?);
-            }
+    for directory in locals {
+        for path in local_source_files(directory, root)? {
+            sources.insert(relative(root, &path)?, sha256(&path)?);
         }
     }
-    Ok(
-        json!({"root":graph.identity(&root,id)?,"sources":sources,"dependencies":graph.dependencies(&root,&selected)?}),
-    )
+    Ok(sources)
 }
+
+fn managed_inputs(root: &Path, sources: &mut serde_json::Map<String, Value>) -> Result<()> {
+    sources.retain(|name, _| !name.starts_with(DIRECTORY));
+    for file in BUILD_INPUTS {
+        let path = root.join(file);
+        relative(root, &path.canonicalize()?)?;
+        sources.insert((*file).into(), json!(sha256(&path)?));
+    }
+    Ok(())
+}
+
 pub fn managed(
     root: &Path,
     node: &Value,
@@ -365,12 +363,7 @@ pub fn managed(
     let sources = coordinator["sources"]
         .as_object_mut()
         .context("invalid coordinator inventory")?;
-    sources.retain(|name, _| !name.starts_with(DIRECTORY));
-    for file in BUILD_INPUTS {
-        let path = root.join(file);
-        relative(&root, &path.canonicalize()?)?;
-        sources.insert((*file).into(), json!(sha256(&path)?));
-    }
+    managed_inputs(&root, sources)?;
     Ok(
         json!({"schema":1,"policy":"kontor/managed-consensus-v1; locked all-target closure","coordinator":coordinator,"consensus":graph_reference(&root,graph,graph_lock,label)?}),
     )

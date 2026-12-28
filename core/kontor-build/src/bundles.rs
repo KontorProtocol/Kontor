@@ -11,7 +11,6 @@ use crate::build_artifacts::{install_node, verify_staged_inputs};
 use crate::build_inputs::capabilities;
 use crate::compiler_wrapper::{stage_graph_wrapper, stage_linker_wrapper, stage_node_wrapper};
 use crate::container::sha256;
-use crate::execution_definition::resolve;
 use crate::graph_build::{Options, compile_graph, fingerprint, write_json};
 use crate::interface::{verify as verify_interfaces, verify_adapter};
 use crate::node_build::{Options as NodeOptions, Request as NodeRequest, run as build_node};
@@ -20,6 +19,7 @@ use crate::recipes::{
     Graphs, Kind, consensus_graphs, executor_graphs, graph_root, proof_graphs, verify_identity,
     verify_reservations,
 };
+use crate::source_walk::resolve;
 use crate::toolchain::{Environment, TOOLCHAIN, output as command_output, tools};
 
 mod proof;

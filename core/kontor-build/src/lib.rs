@@ -20,12 +20,15 @@ pub mod node_evidence;
 pub mod object_tools;
 mod outputs;
 pub mod prelaunch;
+#[cfg(test)]
+mod protocol;
 pub mod provenance;
 pub mod recipes;
 pub mod shared_ownership;
 mod snapshot;
 pub mod source_identity;
 pub mod source_policy;
+mod source_walk;
 pub mod stack_evidence;
 pub mod symbol_audit;
 pub mod toolchain;

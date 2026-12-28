@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 
 use crate::canonical_json::{Style, encode};
 use crate::container::sha256;
-use crate::execution_definition::resolve;
+use crate::source_walk::resolve;
 use build::{Graph, build};
 use vendor::VendorArgs;
 
