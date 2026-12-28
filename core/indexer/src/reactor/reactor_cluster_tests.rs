@@ -7,6 +7,7 @@ mod startup_recovery_tests;
 
 use startup_recovery_tests::StartupFaults;
 
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -750,6 +751,40 @@ impl ReactorCluster {
         Ok(i)
     }
 
+    // Separate TransactionAdded events can straddle proposals. Tests that require
+    // one specific batch publish the whole mempool in one recognition pass.
+    async fn order_snapshot_batch(
+        &mut self,
+        pending: &mut Vec<MempoolEvent>,
+        count: usize,
+    ) -> BatchResult {
+        let previous = pending.len();
+        pending.extend(self.mock_bitcoin().generate_mempool_txs(count));
+        let mut expected = Vec::new();
+        let mut fees = HashMap::new();
+        for (i, event) in pending.iter().enumerate() {
+            let MempoolEvent::TransactionAdded { txid, fee, .. } = event else {
+                panic!("expected a mock transaction addition");
+            };
+            fees.insert(*txid, fee.clone());
+            if i >= previous {
+                expected.push(txid.to_string());
+            }
+        }
+        self.send_mempool_event(MempoolEvent::Sync {
+            transactions: self.mock_bitcoin().mempool().to_vec(),
+            fees,
+            mempool_min_fee_sat_per_vb: 1,
+        });
+        let result = self.wait_for_batch(1, Duration::from_secs(60)).await;
+        let mut actual = result.txids.clone();
+        assert_eq!(actual.len(), count);
+        expected.sort_unstable();
+        actual.sort_unstable();
+        assert_eq!(actual, expected);
+        result
+    }
+
     async fn wait_for_ready(&mut self) {
         for _ in 0..self.node_count {
             let _ = self.ready_rx.recv().await;
@@ -1067,12 +1102,9 @@ async fn prod_reactor_validators_agree_on_values() -> Result<()> {
     cluster.mine_empty_and_send();
     cluster.wait_for_block(1, Duration::from_secs(60)).await;
     let mut batch_heights = Vec::new();
+    let mut additions = Vec::new();
     for _ in 0..2 {
-        for event in cluster.mock_bitcoin().generate_mempool_txs(3) {
-            cluster.send_mempool_event(event);
-        }
-        let result = cluster.wait_for_batch(1, Duration::from_secs(60)).await;
-        assert_eq!(result.txids.len(), 3);
+        let result = cluster.order_snapshot_batch(&mut additions, 3).await;
         batch_heights.push(result.consensus_height.as_u64());
     }
     for node in 0..3 {
@@ -1404,22 +1436,8 @@ async fn prod_reactor_batch_before_unbatched_at_same_anchor() -> Result<()> {
     cluster.mine_empty_and_send();
     cluster.wait_for_block(1, Duration::from_secs(60)).await;
 
-    let mempool_events = cluster.mock_bitcoin().generate_mempool_txs(2);
-    let batch_txids: Vec<bitcoin::Txid> = mempool_events
-        .iter()
-        .filter_map(|e| match e {
-            MempoolEvent::TransactionAdded { txid, .. } => Some(*txid),
-            _ => None,
-        })
-        .collect();
-    for event in mempool_events {
-        cluster.send_mempool_event(event);
-    }
-
-    cluster.wait_for_batch(1, Duration::from_secs(60)).await;
-
-    // Mine the same txids into a block — they should be deduped (unbatched_count=0)
-    cluster.mine_and_send(&batch_txids);
+    cluster.order_snapshot_batch(&mut Vec::new(), 2).await;
+    cluster.mine_and_send(&[]);
     let block_result = cluster.wait_for_block(2, Duration::from_secs(60)).await;
     assert!(
         block_result.state_events.iter().any(|e| matches!(
