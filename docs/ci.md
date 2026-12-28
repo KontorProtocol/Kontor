@@ -16,6 +16,7 @@ automatically select expensive qualification.
 | Engine, call transitions, ownership, resource limits or stack fixtures | Stack qualification, plus ordinary checks |
 | Activation/recovery, executor adapters, retained bundles or native graph machinery | Linked-node qualification, plus ordinary checks |
 | Compiler settings, native libraries or dependency files in covered build trees | Applicable stack and linked-node qualification |
+| Build tool source under `core/kontor-build/src/` | Linked-node qualification by default. The focused tooling paths above, stack evidence and workload tooling keep their separate scopes. |
 | Stack evidence implementation | Stack qualification; no linked-node qualification solely for this change |
 | Unknown ordinary source path | Ordinary checks; use manual qualification when needed |
 

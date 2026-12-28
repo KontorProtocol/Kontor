@@ -502,9 +502,9 @@ check input identity and bounds, and GDB metadata requires the exact ELF shape a
 payload. The separate native-crypto object reporter retains its existing schema;
 LLVM tools remain necessary here to inspect compiler bitcode inputs.
 
-The real LLVM integration tests run in the existing bundle controls and platform
-qualification jobs, which already install `llvm-tools-preview`. Scope selection
-keeps running the default tooling tests without that component. Run the object
+The CI tooling job runs the LLVM integration tests on pull requests and pushes.
+Platform qualification also runs them. On manual dispatch, the bundle controls
+job runs them as well. These jobs install `llvm-tools-preview`. Run the object
 integration checks locally with `cargo test --locked --manifest-path
 core/kontor-build/Cargo.toml --test object_tools -- --ignored`.
 
@@ -666,11 +666,10 @@ dev smoke checks. It does not replace their coverage or establish all executions
 from the sampled scenarios.
 
 The workflow selects changes from the complete Git diff, including deleted and
-renamed inputs. Comparator-only changes run the builder/evidence controls on one
-Linux runner without repeating the platform builds. Other tooling tests and
-changes to node execution or build inputs can require the selected matrix; missing Git
-history requires qualification. Unrelated changes skip both groups. Builder
-checks run once before the matrix rather than once per platform.
+renamed inputs. Comparator-only changes run the tooling tests and lint in CI.
+They skip the bundle controls and platform builds. Other build tool source
+changes select linked-node qualification by default, with the focused exceptions
+listed in [CI scope](../../ci.md). Missing Git history requires qualification.
 The small native-object negative controls also run on ARM Linux and macOS during
 release qualification, since those exercise the target object format and native
 symbol reader. They do not rebuild the Rust dependency graphs.

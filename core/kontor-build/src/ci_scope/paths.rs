@@ -219,37 +219,11 @@ pub(super) fn bundle_relevant(path: &str) -> bool {
         || module(path, "core/indexer/src/database/certified_history")
         || module(path, "core/indexer/src/runtime/ownership")
         || module(path, "core/indexer/src/reactor/engine")
-        || [
-            "node_build",
-            "graph_build",
-            "compiler_wrapper",
-            "linker_record",
-            "shared_ownership",
-            "symbol_audit",
-            "native_crypto",
-            "native_lock",
-            "metadata_control",
-            "execution_definition",
-            "consensus_definition",
-            "freeze_sources",
-            "source_identity",
-            "source_policy",
-            "snapshot",
-            "build_inputs",
-            "build_artifacts",
-            "provenance",
-            "canonical_json",
-            "outputs",
-            "recipes",
-            "toolchain",
-            "container",
-            "bundles",
-            "interface",
-            "node_evidence",
-        ]
-        .iter()
-        .any(|name| module(path, &format!("core/kontor-build/src/{name}")))
-        || path.starts_with("core/kontor-build/src/bin/kontor-")
+        // New build modules can affect linked artifacts even when their
+        // filenames are absent from the workflow. Exempt only known scopes.
+        || (path.starts_with("core/kontor-build/src/")
+            && !module(path, "core/kontor-build/src/stack_evidence")
+            && !module(path, "core/kontor-build/src/workload"))
 }
 
 pub(super) fn classify(path: &str, docker_targets: &BTreeSet<String>) -> BTreeSet<&'static str> {

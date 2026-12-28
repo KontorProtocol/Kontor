@@ -205,6 +205,20 @@ fn qualification_scopes_follow_separate_execution_boundaries() {
         ),
         ("protocol-bundles/retained/p1/core/src/lib.rs", false, true),
         ("core/kontor-build/src/graph_build.rs", false, true),
+        ("core/kontor-build/src/object_tools.rs", false, true),
+        ("core/kontor-build/src/main.rs", false, true),
+        ("core/kontor-build/src/lib.rs", false, true),
+        ("core/kontor-build/src/prelaunch.rs", false, true),
+        ("core/kontor-build/src/new_module/nested.rs", false, true),
+        ("core/kontor-build/src/diagnostics.rs", false, false),
+        ("core/kontor-build/src/stack_evidence.rs", true, false),
+        (
+            "core/kontor-build/src/execution_definition/policy.txt",
+            false,
+            true,
+        ),
+        ("core/kontor-build/src/workload.rs", false, false),
+        ("core/kontor-build/src/workload/input.rs", false, false),
         ("core/indexer/proto/messages.proto", false, true),
         ("core/kontor-build/src/compiler_wrapper.rs", false, true),
         (
@@ -403,6 +417,30 @@ fn git_diff_handles_large_changes_renames_newlines_and_base_advancement() -> Res
         )?["required"],
         true
     );
+    Ok(())
+}
+
+#[test]
+fn moving_build_code_to_comparison_still_qualifies_the_removed_path() -> Result<()> {
+    let (root, _) = git_fixture()?;
+    let source = "core/kontor-build/src/object_tools.rs";
+    let comparison = "core/kontor-build/src/node_evidence/comparison";
+    write(root.path(), source, "object reader")?;
+    let base = commit(root.path())?;
+    fs::create_dir_all(root.path().join(comparison))?;
+    git(
+        root.path(),
+        &["mv", source, &format!("{comparison}/reader.rs")],
+    )?;
+    let head = commit(root.path())?;
+    let report = select(
+        root.path(),
+        CiScope::Bundles,
+        "pull_request",
+        &event(&base, &head),
+    )?;
+    assert_eq!(report["required"], true);
+    assert_eq!(report["controls"], true);
     Ok(())
 }
 
