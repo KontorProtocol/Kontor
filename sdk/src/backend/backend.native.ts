@@ -2,7 +2,7 @@
  * React Native backend — the `@kontor/sdk-native` native module.
  *
  * Fulfils the same `KontorBackend` contract as `backend.web.ts`, but
- * backed by a native library (uniffi bindings over `core/kontor-mobile`,
+ * backed by a native library (uniffi bindings over `core/kontor-sdk-native`,
  * exposed to JS through a JSI Turbo Module) instead of the WASM component,
  * because Hermes/JSC has no `WebAssembly`.
  *

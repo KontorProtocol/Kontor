@@ -5,10 +5,9 @@
  * This is the exact on-device runtime surface the SDK consumes from the
  * Rust core: BLS key material + signing, `Inst` (de)serialization, the
  * `Wit` WAVE codec, and `numerics` arithmetic. The web/Node backend
- * (`backend.web.ts`) fulfils it with the jco WASM component; the planned
- * React Native backend (`backend.native.ts`, `@kontor/sdk-native`) will
- * fulfil the *same* shape with a native module built from the same Rust
- * crate — see the mobile plan.
+ * (`backend.web.ts`) uses the jco WASM component. React Native
+ * (`backend.native.ts`) uses `@kontor/sdk-native`, built from
+ * `core/kontor-sdk-native`. Both wrap the shared Rust SDK.
  *
  * Dev-time-only helpers (`Wit.parse()`, `validateWit`) are deliberately
  * absent: they run on the developer machine (codegen / CLI), never
@@ -17,7 +16,7 @@
  *
  * Types are sourced from the jco-generated component declarations so this
  * interface stays in lockstep with the Rust world definition
- * (`core/kontor-sdk/wit/root.wit`).
+ * (`core/kontor-sdk-wasm/wit/root.wit`).
  */
 import type { Wit as ComponentWit } from "../component/interfaces/root-component-wit-codec.js";
 import type * as ComponentNumerics from "../component/interfaces/root-component-numerics.js";
