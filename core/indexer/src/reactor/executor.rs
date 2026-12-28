@@ -86,8 +86,8 @@ fn recognize_with_bitcoin_metadata(
 
 /// Abstraction over transaction execution and state rollback.
 ///
-/// The consensus orchestration logic (`ConsensusState.process_decided_batch` and
-/// `run_finality_checks`) calls these methods instead of directly manipulating state.
+/// Certified closure execution calls these methods instead of directly
+/// manipulating state.
 #[allow(async_fn_in_trait)]
 pub(crate) trait Executor: Sync {
     fn prepare_transaction(

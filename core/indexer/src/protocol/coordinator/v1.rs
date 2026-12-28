@@ -28,7 +28,7 @@ pub const fn deadline_for(anchor_height: u64) -> u64 {
 ///
 /// Inclusive of the at-deadline anchor (`anchor >= floor`, not `>`): a batch whose
 /// deadline is exactly `tip` still needs its verdict, and dropping it on restart
-/// would silently skip the rollback a peer performs. The first `check_finality`
+/// would silently skip the rollback a peer performs. The first finality check
 /// after startup settles it.
 pub const fn tracking_floor(tip: u64) -> u64 {
     tip.saturating_sub(FINALITY_WINDOW)

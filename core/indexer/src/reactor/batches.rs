@@ -603,13 +603,12 @@ impl<E: Executor> Reactor<E> {
             return outcome;
         }
         // Optional test observations never select canonical finality work.
-        let txids: Vec<Txid> = batch_txs.iter().map(|tx| tx.compute_txid()).collect();
-        if self.consensus.observation.is_some() && !txids.is_empty() {
-            self.consensus.unfinalized_batches.push(UnfinalizedBatch {
+        if self.consensus.observation.is_some() {
+            self.consensus.observe_finality_batch(UnfinalizedBatch {
                 consensus_height,
                 anchor_height,
                 anchor_hash,
-                txids,
+                txids: batch_txs.iter().map(|tx| tx.compute_txid()).collect(),
                 deadline: deadline_for(anchor_height),
             });
         }

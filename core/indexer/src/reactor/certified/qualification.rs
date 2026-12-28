@@ -247,12 +247,8 @@ pub(crate) async fn run(
         // stage directly; full reactor finality/replay integration is separate.
         let stage = begin_stage(service, &reactor.execution.session, network, 1).await?.context("missing finality stage")?;
         ensure!(stage.action() == WorkItem::Finality);
-        let result = async {
-            let (_, rollback) = reactor.consensus.run_finality_checks(&conn, 100).await?;
-            ensure!(rollback.is_none());
-            Ok(((), StageOutcome::FinalityEvaluated, stage.remaining_after()))
-        }.await;
-        stage.finish(result).await?;
+        let remaining = stage.remaining_after();
+        stage.finish(Ok(((), StageOutcome::FinalityEvaluated, remaining))).await?;
         conn.execute_batch("CREATE TRIGGER interrupt_closure BEFORE INSERT ON decision_closures BEGIN SELECT RAISE(ABORT, 'injected closure publication failure'); END").await?;
         ensure!(completion::publish(&conn, 1).await.is_err());
         ensure!(certified_history::frontier(&conn).await?.closed_height == 0);
@@ -653,7 +649,6 @@ async fn qualify_batches(
                     .await?
                     .is_none()
             );
-            ensure!(reactor.consensus.unfinalized_batches.is_empty());
             conn.execute_batch("DROP TRIGGER interrupt_batch_stage")
                 .await?;
         }
@@ -779,13 +774,10 @@ async fn qualify_batches(
         let stage = begin_stage(service, &reactor.execution.session, network, height)
             .await?
             .context("missing batch finality stage")?;
-        let result = async {
-            let (_, rollback) = reactor.consensus.run_finality_checks(&conn, 100).await?;
-            ensure!(rollback.is_none());
-            Ok(((), StageOutcome::FinalityEvaluated, stage.remaining_after()))
-        }
-        .await;
-        stage.finish(result).await?;
+        let remaining = stage.remaining_after();
+        stage
+            .finish(Ok(((), StageOutcome::FinalityEvaluated, remaining)))
+            .await?;
         completion::publish(&conn, height).await?;
         ensure!(
             reactor

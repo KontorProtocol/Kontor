@@ -131,11 +131,7 @@ async fn workload_saved_timed_missing_confirmation_rolls_back_at_deadline() -> R
     let (decided_tx, _decided_rx) = mpsc::channel(64);
     let (finality_tx, mut finality_rx) = mpsc::channel(64);
     let (state_tx, mut state_rx) = mpsc::channel(64);
-    trial.consensus.observation = Some(ObservationChannels {
-        decided_tx,
-        finality_tx,
-        state_tx,
-    });
+    trial.consensus.observation = Some(ObservationChannels::new(decided_tx, finality_tx, state_tx));
     // Keep synthetic setup below the invalidated anchor, so rollback retains
     // the archived contracts rather than requiring setup-only writes to replay.
     apply(&mut trial, blocks[0].clone()).await?;
@@ -244,7 +240,13 @@ async fn workload_saved_timed_missing_confirmation_rolls_back_at_deadline() -> R
             .iter()
             .all(|row| row.txid.as_ref().is_none_or(|txid| !txids.contains(txid)))
     );
-    ensure!(trial.consensus.unfinalized_batches.is_empty());
+    ensure!(
+        trial
+            .consensus
+            .observation
+            .as_ref()
+            .is_some_and(|observation| observation.tracked_finality().is_empty())
+    );
     let settled = database_projection(&trial.db_conn()).await?;
     trial.advance().await?;
     ensure!(database_projection(&trial.db_conn()).await? == settled);

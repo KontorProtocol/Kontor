@@ -64,20 +64,19 @@ impl<E: Executor> Reactor<E> {
                             warn!("Event receiver dropped, cannot send BatchProcessed event");
                         }
                     }
-                    ExecutionStep::Finality if self.consensus.observation.is_some() => {
+                    ExecutionStep::Finality => {
                         // Observation failure must not turn a committed stage into a retry.
-                        match self
+                        if let Err(error) = self
                             .consensus
-                            .run_finality_checks(&self.db_conn(), self.execution.last_height)
+                            .observe_finality(
+                                &self.execution.session.conn,
+                                self.execution.last_height,
+                            )
                             .await
                         {
-                            Ok((events, _)) => self.consensus.emit_finality_events(&events),
-                            Err(error) => {
-                                warn!(%error, "Cannot refresh optional finality observations")
-                            }
+                            warn!(%error, "Cannot refresh optional finality observations");
                         }
                     }
-                    ExecutionStep::Finality => {}
                 }
                 tokio::task::yield_now().await;
             }

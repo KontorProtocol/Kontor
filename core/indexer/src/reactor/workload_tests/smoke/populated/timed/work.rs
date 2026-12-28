@@ -33,6 +33,7 @@ use crate::database::queries::{
 use crate::reactor::Reactor;
 use crate::reactor::batches::BatchOutcome;
 use crate::reactor::executor::RuntimeExecutor;
+use crate::reactor::finality_observer::load_unfinalized_batches;
 use crate::runtime::{ComponentCache, TransactionContext};
 
 mod historical;
@@ -271,9 +272,11 @@ impl<'a> TimedWork<'a> {
         let height = self.reactor.execution.last_height;
         let expected: Vec<_> = tracked
             .iter()
-            .filter(|batch| batch.anchor + FINALITY_WINDOW > height)
+            .filter(|batch| batch.anchor >= height.saturating_sub(FINALITY_WINDOW))
             .collect();
-        let actual = &self.reactor.consensus.unfinalized_batches;
+        // Reload includes the deadline itself so a restart before settlement
+        // can still deliver a verdict. Timed inputs confirm within that window.
+        let actual = load_unfinalized_batches(&self.reactor.db_conn(), height).await?;
         ensure!(
             actual.len() == expected.len(),
             "tracked finality count changed"

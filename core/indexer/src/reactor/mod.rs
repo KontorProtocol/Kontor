@@ -13,6 +13,7 @@ mod execution;
 #[cfg(test)]
 mod execution_fixture;
 pub mod executor;
+mod finality_observer;
 mod handlers;
 mod handoff;
 #[cfg(test)]

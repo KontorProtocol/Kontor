@@ -57,10 +57,9 @@ impl<E: Executor> ExecutionContext<E> {
     ///
     /// Reconstructing state as of `to_height` needs the superseded `contract_state`
     /// versions, and the GC removes those below the retain window — so truncating
-    /// past it does not roll state back, it corrupts it silently. Both rollback
-    /// paths must check: the Bitcoin-reorg path has always been able to go deep, and
-    /// the finality path can now too, because tracking is rehydrated from disk and a
-    /// node that missed a verdict may carry a batch anchored far below its tip.
+    /// past it does not roll state back, it corrupts it silently. Every closure
+    /// rollback must check: a Bitcoin reorg can go deep, and so can a durable
+    /// finality verdict whose anchor sits far below the tip.
     pub(super) fn check_rollback_depth(&self, to_height: u64) -> Result<()> {
         if to_height < self.prune_watermark {
             bail!(
