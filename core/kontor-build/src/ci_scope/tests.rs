@@ -234,6 +234,7 @@ fn qualification_scopes_follow_separate_execution_boundaries() {
         ("rust-toolchain.toml", true, true),
         (".github/workflows/rust-tests.yml", true, false),
         (".github/workflows/protocol-bundles.yml", false, true),
+        (".github/actions/setup-bitcoin/install.sh", false, true),
         (".github/workflows/docker-image.yml", false, false),
         ("core/indexer/src/main.rs", false, true),
         ("protocol-bundles/node/src/main.rs", false, true),

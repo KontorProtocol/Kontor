@@ -1,0 +1,8 @@
+name: Set up Bitcoin Core
+description: Verify and install the Kontor Bitcoin Core v31.1 release for this runner.
+runs:
+  using: composite
+  steps:
+    - name: Install verified Bitcoin binaries
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/install.sh"

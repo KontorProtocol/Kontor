@@ -3,16 +3,7 @@ description: Preserve Cargo workspace targets, doctests and shared regtest setup
 runs:
   using: composite
   steps:
-  - name: Download Bitcoin Core v31.1
-    shell: bash
-    run: |
-      curl -L -o bitcoin.zip "https://github.com/KontorProtocol/Kontor/releases/download/bitcoin-v31.1/bitcoin-${{ runner.os }}-${{ runner.arch }}.zip"
-      unzip bitcoin.zip -d bitcoin-bin
-      chmod +x bitcoin-bin/*
-      echo "${{ github.workspace }}/bitcoin-bin" >> "$GITHUB_PATH"
-  - name: Test bitcoind
-    shell: bash
-    run: bitcoind --version
+  - uses: ./.github/actions/setup-bitcoin
   - name: Install cargo-binstall
     uses: cargo-bins/cargo-binstall@v1.25.3
   # Contracts are committed (test-contracts/binaries/), so the test build

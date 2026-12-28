@@ -245,14 +245,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libzmq3-dev libboost-all-dev libevent-dev gdb
-      - name: Download Bitcoin Core v31.1
-        run: |
-          curl -L -o bitcoin.zip "https://github.com/KontorProtocol/Kontor/releases/download/bitcoin-v31.1/bitcoin-${{ runner.os }}-${{ runner.arch }}.zip"
-          unzip bitcoin.zip -d bitcoin-bin
-          chmod +x bitcoin-bin/*
-          echo "${{ github.workspace }}/bitcoin-bin" >> $GITHUB_PATH
-      - name: Test bitcoind
-        run: bitcoind --version
+      - uses: ./.github/actions/setup-bitcoin
       # `kontor regtest` (spawned by the SDK's `startRegtest`) is the
       # release binary; native contracts are committed `.wasm.br`, so this
       # needs no wasm toolchain.

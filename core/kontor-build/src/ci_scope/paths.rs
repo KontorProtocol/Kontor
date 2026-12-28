@@ -65,6 +65,7 @@ const STACK_FILES: &[&str] = &[
 ];
 
 const BUNDLE_PREFIXES: &[&str] = &[
+    ".github/actions/setup-bitcoin/",
     "protocol-bundles/",
     "core/vendor/",
     "core/bls-crypto/",
