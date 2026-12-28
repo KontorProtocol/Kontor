@@ -49,7 +49,7 @@ use indexer_types::{
 use tempfile::TempDir;
 use tokio::{
     fs,
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, BufReader},
     process::{Child, ChildStdout, Command},
     sync::Mutex,
 };
@@ -91,9 +91,12 @@ zmqpubrawtxhwm=0
 /// derivation is hardened by design, so paths are written without the `'` marker.
 ///
 async fn create_bitcoin_conf(data_dir: &Path, rpc_port: u16, zmq_port: u16) -> Result<()> {
-    let mut f = fs::File::create(data_dir.join("bitcoin.conf")).await?;
-    f.write_all(regtest_conf(rpc_port, zmq_port).as_bytes())
-        .await?;
+    // A buffered Tokio File can still have a write in flight when bitcoind opens it.
+    fs::write(
+        data_dir.join("bitcoin.conf"),
+        regtest_conf(rpc_port, zmq_port),
+    )
+    .await?;
     Ok(())
 }
 
@@ -142,7 +145,9 @@ async fn run_bitcoin(data_dir: &Path) -> Result<(Child, bitcoin_client::Client, 
         // long single-line outputs (notably the regtest `KONTOR_REGTEST_INFO`
         // payload) at noise newlines. stderr is left inherited for debug.
         let mut process = Command::new("bitcoind")
+            .arg("-regtest")
             .arg(format!("-datadir={}", data_dir.to_string_lossy()))
+            .kill_on_drop(true)
             .stdout(std::process::Stdio::null())
             .spawn()?;
         let config = RegtestConfig {
@@ -1992,5 +1997,27 @@ impl Drop for RegTesterCluster {
                 let _ = cn.child.start_kill();
             }
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::{
+        io::{Error, ErrorKind},
+        os::unix::fs::symlink,
+    };
+
+    use super::{Result, TempDir, create_bitcoin_conf};
+
+    #[tokio::test]
+    async fn bitcoin_config_write_errors_surface_before_spawn() -> Result<()> {
+        let dir = TempDir::new()?;
+        // Opening succeeds but writing fails, even when disk space is plentiful.
+        symlink("/dev/full", dir.path().join("bitcoin.conf"))?;
+        let err = create_bitcoin_conf(dir.path(), 12000, 12001)
+            .await
+            .unwrap_err();
+        assert_eq!(err.downcast::<Error>()?.kind(), ErrorKind::StorageFull);
+        Ok(())
     }
 }
