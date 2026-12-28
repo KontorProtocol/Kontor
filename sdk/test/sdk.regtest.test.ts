@@ -50,6 +50,7 @@ import { hex, base64 } from "@scure/base";
 import { Transaction, p2tr } from "@scure/btc-signer";
 import { connectRegtest } from "@kontor/sdk/regtest";
 import { Contract as Token } from "./__generated__/token.js";
+import { waitForRevoke } from "./revoke.js";
 import "./regtest-context.js";
 
 /** How many whole tokens `b` is below `a` — used by the revoke phase
@@ -436,14 +437,11 @@ test("SDK capstone: publish, transfer, bulk, marketplace", async () => {
       expect(reconcileRequests).toBeGreaterThanOrEqual(1);
       expect(relayRequests).toBe(1);
       expect(session.transport.pendingSubmissions()).toHaveLength(0);
-      await offer.revoke();
+      const { txid } = await offer.revoke();
+      await regtest.mine();
+      await waitForRevoke(regtest.apiUrl, txid);
 
-      let after: Decimal | null = null;
-      for (let i = 0; i < 90; i++) {
-        await new Promise((r) => setTimeout(r, 1000));
-        after = await token.balance(signing.identity.holderRef);
-        if (i >= 15 && after != null && deficit(before!, after) < 1) break;
-      }
+      const after = await token.balance(signing.identity.holderRef);
       expect(after).not.toBeNull();
       const lost = deficit(before!, after!);
       expect(lost).toBeGreaterThan(0); // gas was paid — the ops really ran
