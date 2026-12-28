@@ -212,60 +212,24 @@ export class HttpTransport implements KontorTransport {
     });
   }
 
-  async signer(identifier: string): Promise<SignerResponse | null> {
-    const url = `${this.baseUrl}/signers/${identifier}`;
-    let res: Response;
-    try {
-      res = await this.fetchImpl(url);
-    } catch (cause) {
-      throw new TransportError(`GET ${url} failed`, {
-        cause: cause instanceof Error ? cause : undefined,
-        docsPath: "/sdk/transport",
-      });
-    }
-    if (res.status === 404) return null;
-    const text = await res.text();
-    if (!res.ok) {
-      let detail = text;
-      try {
-        detail = (JSON.parse(text) as ErrorResponse).error ?? text;
-      } catch {
-        /* not JSON */
-      }
-      throw new TransportError(`GET ${url} returned HTTP ${res.status}`, {
-        details: detail,
-        docsPath: "/sdk/transport",
-      });
-    }
-    return (JSON.parse(text) as ResultResponse<SignerResponse>).result;
+  signer(identifier: string): Promise<SignerResponse | null> {
+    return this.requestJson<SignerResponse | null>(
+      "GET",
+      `/signers/${identifier}`,
+      {
+        onNotFound: () => null,
+      },
+    );
   }
 
-  async signerFootprint(identifier: string): Promise<FootprintResponse | null> {
-    const url = `${this.baseUrl}/signers/${identifier}/footprint`;
-    let res: Response;
-    try {
-      res = await this.fetchImpl(url);
-    } catch (cause) {
-      throw new TransportError(`GET ${url} failed`, {
-        cause: cause instanceof Error ? cause : undefined,
-        docsPath: "/sdk/transport",
-      });
-    }
-    if (res.status === 404) return null;
-    const text = await res.text();
-    if (!res.ok) {
-      let detail = text;
-      try {
-        detail = (JSON.parse(text) as ErrorResponse).error ?? text;
-      } catch {
-        /* not JSON */
-      }
-      throw new TransportError(`GET ${url} returned HTTP ${res.status}`, {
-        details: detail,
-        docsPath: "/sdk/transport",
-      });
-    }
-    return (JSON.parse(text) as ResultResponse<FootprintResponse>).result;
+  signerFootprint(identifier: string): Promise<FootprintResponse | null> {
+    return this.requestJson<FootprintResponse | null>(
+      "GET",
+      `/signers/${identifier}/footprint`,
+      {
+        onNotFound: () => null,
+      },
+    );
   }
 
   async provenance(contract: ContractAddress): Promise<ProvenanceEntry[]> {
@@ -292,36 +256,13 @@ export class HttpTransport implements KontorTransport {
     };
   }
 
-  private async provenanceResponse(
+  private provenanceResponse(
     contract: ContractAddress,
   ): Promise<ContractProvenanceResponse> {
-    const url = `${this.baseUrl}/contracts/${contract.toWire()}/provenance`;
-    let res: Response;
-    try {
-      res = await this.fetchImpl(url);
-    } catch (cause) {
-      throw new TransportError(`GET ${url} failed`, {
-        cause: cause instanceof Error ? cause : undefined,
-        docsPath: "/sdk/transport",
-      });
-    }
-    const text = await res.text();
-    if (!res.ok) {
-      let detail = text;
-      try {
-        detail = (JSON.parse(text) as ErrorResponse).error ?? text;
-      } catch {
-        /* not JSON */
-      }
-      throw new TransportError(`GET ${url} returned HTTP ${res.status}`, {
-        details: detail,
-        docsPath: "/sdk/transport",
-      });
-    }
-    const resp = (
-      JSON.parse(text) as ResultResponse<ContractProvenanceResponse>
-    ).result;
-    return resp;
+    return this.requestJson(
+      "GET",
+      `/contracts/${contract.toWire()}/provenance`,
+    );
   }
 
   /**
@@ -331,7 +272,7 @@ export class HttpTransport implements KontorTransport {
    * surface as `TransportError`.
    */
   private async postJson<T>(path: string, body: unknown): Promise<T> {
-    return this.requestJson("POST", path, body);
+    return this.requestJson("POST", path, { body });
   }
 
   protocol(): Promise<ProtocolSnapshot> {
@@ -341,23 +282,28 @@ export class HttpTransport implements KontorTransport {
   private async requestJson<T>(
     method: "GET" | "POST",
     path: string,
-    body?: unknown,
+    { body, onNotFound }: { body?: unknown; onNotFound?: () => T } = {},
   ): Promise<T> {
     const url = `${this.baseUrl}${path}`;
     let res: Response;
+    let text: string;
     try {
       res = await this.fetchImpl(url, {
         method,
-        headers: { "content-type": "application/json", ...this.opts.headers },
+        headers:
+          method === "POST"
+            ? { "content-type": "application/json", ...this.opts.headers }
+            : this.opts.headers,
         body: body === undefined ? undefined : JSON.stringify(body),
       });
+      if (res.status === 404 && onNotFound) return onNotFound();
+      text = await res.text();
     } catch (cause) {
       throw new TransportError(`${method} ${url} failed`, {
         cause: cause instanceof Error ? cause : undefined,
         docsPath: "/sdk/transport",
       });
     }
-    const text = await res.text();
     if (!res.ok) {
       // The indexer returns `{ error }` on 4xx/5xx; fall back to the raw
       // body if it isn't that shape.
