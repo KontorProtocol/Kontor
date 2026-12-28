@@ -735,7 +735,7 @@ impl<E: Executor> Reactor<E> {
         let conn = self.db_conn();
 
         // Pre-filter already-processed txids to avoid unnecessary validation
-        let pending_txids: Vec<Txid> = self.consensus.mempool.candidates.keys().copied().collect();
+        let pending_txids: Vec<Txid> = self.consensus.mempool.candidate_txids().collect();
         let txid_strs: Vec<String> = pending_txids.iter().map(|t| t.to_string()).collect();
         let existing = select_existing_txids(&conn, &txid_strs)
             .await
@@ -759,7 +759,7 @@ impl<E: Executor> Reactor<E> {
         // hold.
         let mut txs = Vec::new();
         let mut invalid_txids = Vec::new();
-        for (txid, (raw_tx, parsed)) in &self.consensus.mempool.candidates {
+        for (txid, raw_tx, parsed) in self.consensus.mempool.candidates() {
             if !unbatched_set.contains(txid) {
                 continue;
             }
