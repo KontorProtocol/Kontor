@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Component, Path, PathBuf, absolute};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, ensure};
@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 
 use crate::canonical_json::{Style, encode as canonical};
 use crate::container::sha256;
+use crate::source_walk::{IGNORED, files, resolve};
 
 const POLICY: &[u8] = include_bytes!("execution_definition/policy.txt");
 pub const SEMANTIC_TREES: &[&str] = &[
@@ -32,7 +33,7 @@ const NODE_ONLY: &[&str] = &[
     "core/indexer/src/runtime/pool",
     "core/indexer/src/runtime/node.rs",
 ];
-const IGNORED: &[&str] = &[".git", "target", ".build-cache", "__pycache__"];
+
 fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
     value
         .get(field)
@@ -46,47 +47,6 @@ fn relative(root: &Path, path: &Path) -> Result<String> {
         .to_str()
         .context("non-UTF-8 reference path")?
         .to_owned())
-}
-// Metadata can name not-yet-generated targets. Resolve existing symlinks while
-// retaining missing suffixes, as the original effective-manifest projection did.
-pub(crate) fn resolve(path: &Path) -> Result<PathBuf> {
-    resolve_inner(path, &mut BTreeSet::new())
-}
-fn resolve_inner(path: &Path, links: &mut BTreeSet<PathBuf>) -> Result<PathBuf> {
-    let mut result = PathBuf::new();
-    for component in absolute(path)?.components() {
-        match component {
-            Component::ParentDir => {
-                result.pop();
-            }
-            Component::CurDir => {}
-            other => {
-                result.push(other);
-                match result.canonicalize() {
-                    Ok(path) => result = path,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        match fs::symlink_metadata(&result) {
-                            Ok(metadata) if metadata.file_type().is_symlink() => {
-                                let link = result.clone();
-                                ensure!(links.insert(link.clone()), "cyclic metadata symlink");
-                                let target = link
-                                    .parent()
-                                    .context("invalid symlink parent")?
-                                    .join(fs::read_link(&link)?);
-                                result = resolve_inner(&target, links)?;
-                                links.remove(&link);
-                            }
-                            Ok(_) => {}
-                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                            Err(error) => return Err(error.into()),
-                        }
-                    }
-                    Err(error) => return Err(error.into()),
-                }
-            }
-        }
-    }
-    Ok(result)
 }
 fn sort_values(values: Vec<Value>) -> Result<Vec<Value>> {
     let mut keyed = values
@@ -207,53 +167,13 @@ impl Inventory<'_> {
         self.sources.insert(name, sha256(path)?);
         Ok(())
     }
-    fn visit(&mut self, directory: &Path, ancestors: &mut BTreeSet<PathBuf>) -> Result<()> {
-        let resolved = directory.canonicalize()?;
-        relative(self.root, &resolved)?;
-        ensure!(
-            ancestors.insert(resolved.clone()),
-            "cyclic semantic source directory: {}",
-            directory.display()
-        );
-        let mut entries = fs::read_dir(directory)?
-            .map(|entry| entry.map(|entry| entry.path()))
-            .collect::<std::io::Result<Vec<_>>>()?;
-        entries.sort();
-        for path in entries {
-            if path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .is_some_and(|name| IGNORED.contains(&name))
-            {
-                continue;
-            }
-            let name = relative(self.root, &path)?;
-            if NODE_ONLY
-                .iter()
-                .any(|prefix| name == *prefix || name.starts_with(&format!("{prefix}/")))
-            {
-                continue;
-            }
-            let metadata = fs::metadata(&path)?;
-            if metadata.is_dir() {
-                self.visit(&path, ancestors)?;
-            } else {
-                ensure!(
-                    metadata.is_file(),
-                    "unsupported semantic source entry: {}",
-                    path.display()
-                );
-                self.add(&path)?;
-            }
-        }
-        ancestors.remove(&resolved);
-        Ok(())
-    }
 }
-pub fn reference(root: &Path, manifest: &Path, metadata: &Value) -> Result<Vec<u8>> {
-    let root = root.canonicalize()?;
-    let manifest = manifest.canonicalize()?;
-    relative(&root, &manifest)?;
+
+fn source_inventory(
+    root: &Path,
+    manifest: &Path,
+    locals: &[PathBuf],
+) -> Result<BTreeMap<String, String>> {
     let lock = manifest.with_file_name("Cargo.lock");
     let excluded = [
         root.join("protocol-bundles/executor-first/definition.bin"),
@@ -263,35 +183,24 @@ pub fn reference(root: &Path, manifest: &Path, metadata: &Value) -> Result<Vec<u
     ]
     .into();
     let mut inventory = Inventory {
-        root: &root,
+        root,
         excluded,
-        lock: lock.clone(),
+        lock,
         sources: BTreeMap::new(),
     };
     let mut directories: BTreeSet<_> = SEMANTIC_TREES.iter().map(|name| root.join(name)).collect();
-    let mut packages = BTreeMap::new();
-    for package in metadata["packages"]
-        .as_array()
-        .context("missing packages")?
-    {
-        ensure!(
-            packages.insert(text(package, "id")?, package).is_none(),
-            "duplicate package identity"
-        );
-        if package.get("source").is_none_or(Value::is_null) {
-            let manifest = resolve(Path::new(text(package, "manifest_path")?))?;
-            let directory = manifest.parent().context("invalid package manifest")?;
-            relative(&root, directory)?;
-            directories.insert(directory.to_owned());
-            for ancestor in directory
-                .ancestors()
-                .take_while(|path| path.starts_with(&root))
-            {
-                for name in [".cargo/config", ".cargo/config.toml"] {
-                    let path = ancestor.join(name);
-                    if path.is_file() {
-                        inventory.add(&path)?;
-                    }
+    for local in locals {
+        let directory = local.parent().context("invalid package manifest")?;
+        relative(root, directory)?;
+        directories.insert(directory.to_owned());
+        for ancestor in directory
+            .ancestors()
+            .take_while(|path| path.starts_with(root))
+        {
+            for name in [".cargo/config", ".cargo/config.toml"] {
+                let path = ancestor.join(name);
+                if path.is_file() {
+                    inventory.add(&path)?;
                 }
             }
         }
@@ -302,8 +211,33 @@ pub fn reference(root: &Path, manifest: &Path, metadata: &Value) -> Result<Vec<u
             "missing semantic source tree: {}",
             directory.display()
         );
-        inventory.visit(&directory, &mut BTreeSet::new())?;
+        for path in files(&directory, root, IGNORED, NODE_ONLY)? {
+            inventory.add(&path)?;
+        }
     }
+    Ok(inventory.sources)
+}
+
+pub fn reference(root: &Path, manifest: &Path, metadata: &Value) -> Result<Vec<u8>> {
+    let root = root.canonicalize()?;
+    let manifest = manifest.canonicalize()?;
+    relative(&root, &manifest)?;
+    let lock = manifest.with_file_name("Cargo.lock");
+    let mut locals = Vec::new();
+    let mut packages = BTreeMap::new();
+    for package in metadata["packages"]
+        .as_array()
+        .context("missing packages")?
+    {
+        ensure!(
+            packages.insert(text(package, "id")?, package).is_none(),
+            "duplicate package identity"
+        );
+        if package.get("source").is_none_or(Value::is_null) {
+            locals.push(resolve(Path::new(text(package, "manifest_path")?))?);
+        }
+    }
+    let sources = source_inventory(&root, &manifest, &locals)?;
     let mut features = vec!["cfg:kontor_retained".into()];
     for package in packages.values() {
         if package.get("source").is_none_or(Value::is_null) {
@@ -344,7 +278,7 @@ pub fn reference(root: &Path, manifest: &Path, metadata: &Value) -> Result<Vec<u
         }
     }
     encode(
-        &inventory.sources,
+        &sources,
         &BTreeMap::from([(relative(&root, &lock)?, sha256(&lock)?)]),
         &features,
         &hex::encode(Sha256::digest(POLICY)),

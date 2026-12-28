@@ -1,4 +1,5 @@
 use super::*;
+use crate::source_walk::{compare, local_manifest};
 use std::os::unix::fs::symlink;
 use tempfile::tempdir;
 
@@ -379,5 +380,71 @@ fn freeze_requires_explicit_write_and_verifies_saved_metadata() -> Result<()> {
     fs::write(&path, b"stale")?;
     assert!(freeze(dir.path(), args(false)).is_err());
     assert_eq!(fs::read(path)?, b"stale");
+    Ok(())
+}
+
+// The isolated tooling job has no node Cargo registry. Use the committed
+// closure only to locate local packages. Full freeze still resolves the graph.
+fn recorded_directories(root: &Path, graph: &Value) -> Result<Vec<PathBuf>> {
+    let mut directories = Vec::new();
+    for dep in array(graph, "dependencies")? {
+        let (_, source) = text(dep, "package")?
+            .split_once(':')
+            .context("invalid package")?;
+        if source.ends_with("/Cargo.toml") {
+            let manifest = local_manifest(root, source)?;
+            directories.push(manifest.parent().context("invalid manifest")?.to_owned());
+        }
+    }
+    Ok(directories)
+}
+
+fn check_sources(root: &Path, recorded: &Value) -> Result<()> {
+    let coordinator = &recorded["coordinator"];
+    let mut current = serde_json::to_value(coordinator_sources(
+        root,
+        &recorded_directories(root, coordinator)?,
+    )?)?;
+    managed_inputs(
+        root,
+        current.as_object_mut().context("expected source map")?,
+    )?;
+    compare(
+        &serde_json::from_value(coordinator["sources"].clone())?,
+        &serde_json::from_value(current)?,
+    )?;
+
+    let graph = &recorded["consensus"];
+    compare(
+        &serde_json::from_value(graph["sources"].clone())?,
+        &graph_sources(root, &recorded_directories(root, graph)?)?,
+    )
+}
+
+#[test]
+fn managed_source_inventory_is_current() -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()?;
+    let reference = serde_json::from_slice(&fs::read(root.join(destination("first")?))?)?;
+    check_sources(&root, &reference).context("check tools/kontor freeze-consensus")
+}
+
+#[test]
+fn managed_source_inventory_detects_added_modified_and_deleted_files() -> Result<()> {
+    let temp = tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let (node, node_lock, graph, graph_lock) = fixture(&root)?;
+    let reference = managed(&root, &node, &node_lock, &graph, &graph_lock, "first")?;
+    check_sources(&root, &reference)?;
+    let added = root.join("core/indexer/src/reactor/new.rs");
+    fs::write(&added, b"new")?;
+    assert!(check_sources(&root, &reference).is_err());
+    fs::remove_file(added)?;
+    let existing = root.join("core/indexer/src/reactor/rules.rs");
+    fs::write(&existing, b"changed")?;
+    assert!(check_sources(&root, &reference).is_err());
+    fs::remove_file(existing)?;
+    assert!(check_sources(&root, &reference).is_err());
     Ok(())
 }

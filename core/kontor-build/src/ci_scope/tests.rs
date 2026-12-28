@@ -1,5 +1,7 @@
 use std::collections::BTreeSet;
 use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -612,6 +614,27 @@ fn explicit_targets_include_missing_files_without_traversing_build_outputs() -> 
             "core/kontor-build/custom/entry.rs".into()
         ])
     );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn explicit_targets_follow_dangling_links_but_reject_cycles_and_escapes() -> Result<()> {
+    let root = fixture()?;
+    write(
+        root.path(),
+        "core/kontor-build/Cargo.toml",
+        "[lib]\npath='linked.rs'",
+    )?;
+    let link = root.path().join("core/kontor-build/linked.rs");
+    symlink("generated.rs", &link)?;
+    assert!(docker_target_paths(root.path())?.contains("core/kontor-build/generated.rs"));
+    fs::remove_file(&link)?;
+    symlink("linked.rs", &link)?;
+    assert!(docker_target_paths(root.path()).is_err());
+    fs::remove_file(&link)?;
+    symlink("../../../outside.rs", &link)?;
+    assert!(docker_target_paths(root.path()).is_err());
     Ok(())
 }
 

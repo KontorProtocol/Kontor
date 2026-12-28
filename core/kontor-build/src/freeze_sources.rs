@@ -13,8 +13,9 @@ use toml::Value as Toml;
 
 use crate::canonical_json::{Style, encode};
 use crate::container::sha256;
-use crate::execution_definition::{SEMANTIC_TREES, resolve, verify};
+use crate::execution_definition::{SEMANTIC_TREES, verify};
 use crate::snapshot::{normalized_link, verify_snapshot};
+use crate::source_walk::resolve;
 
 const GRAPHS: &[&str] = &["executor-first", "executor-second"];
 const SUPPORT_TREES: &[&str] = &["protocol-bundles/proof", "tools/native-crypto/fixtures"];

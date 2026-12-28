@@ -1,12 +1,13 @@
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use glob::{Pattern, glob};
 use toml::Value;
 
 use super::paths::REPRO_PREFIXES;
+use crate::source_walk::resolve;
 
 fn manifest(path: &Path) -> Result<Value> {
     toml::from_str(&fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?)
@@ -131,27 +132,6 @@ pub(super) fn validate_repro_dependencies(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn resolve_target(path: &Path) -> Result<PathBuf> {
-    let mut resolved = PathBuf::new();
-    // Explicit targets may be newly deleted or not generated yet. Resolve
-    // existing links while normalizing the remaining lexical components.
-    for part in path.components() {
-        match part {
-            Component::CurDir => (),
-            Component::ParentDir => {
-                ensure!(resolved.pop(), "target escapes filesystem root");
-            }
-            _ => {
-                resolved.push(part);
-                if resolved.exists() || resolved.is_symlink() {
-                    resolved = resolved.canonicalize()?;
-                }
-            }
-        }
-    }
-    Ok(resolved)
-}
-
 pub(super) fn docker_target_paths(root: &Path) -> Result<BTreeSet<String>> {
     let root = root.canonicalize()?;
     let mut directories = vec![root.join("core"), root.join("protocol-bundles")];
@@ -200,7 +180,7 @@ pub(super) fn docker_target_paths(root: &Path) -> Result<BTreeSet<String>> {
                 }
                 for target in paths {
                     let target =
-                        resolve_target(&path.parent().context("manifest directory")?.join(target))?;
+                        resolve(&path.parent().context("manifest directory")?.join(target))?;
                     targets.insert(
                         target
                             .strip_prefix(&root)?

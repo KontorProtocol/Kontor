@@ -11,7 +11,7 @@ use tempfile::Builder;
 
 use crate::canonical_json::{Style, encode};
 use crate::container::sha256;
-use crate::execution_definition::resolve;
+use crate::source_walk::resolve;
 
 fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
     value

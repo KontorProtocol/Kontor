@@ -14,7 +14,7 @@ use tar::Archive;
 use tempfile::tempdir;
 
 use crate::container::sha256;
-use crate::execution_definition::resolve;
+use crate::source_walk::resolve;
 
 #[derive(Args, Default)]
 pub struct VendorArgs {

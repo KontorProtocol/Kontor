@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -14,17 +14,8 @@ use crate::source_policy::{
 };
 use crate::toolchain::{Environment, Graph, runtime_libraries, tools};
 
-pub const RETAINED_TREES: &[&str] = &[
-    "protocol-bundles/executor",
-    "core/indexer/src/runtime",
-    "core/indexer/src/protocol",
-    "core/indexer/src/bls",
-    "native-contracts/token/wit",
-    "native-contracts/filestorage/wit",
-    "native-contracts/staking/wit",
-    "native-contracts/system/wit",
-    "native-contracts/nft/wit",
-];
+pub use crate::execution_definition::SEMANTIC_TREES as RETAINED_TREES;
+use crate::source_walk::files;
 const CONSENSUS_TREES: &[&str] = &[
     "protocol-bundles/consensus",
     "core/indexer/src/consensus",
@@ -180,58 +171,8 @@ pub fn run(request: Request) -> Result<Value> {
     }
 }
 
-fn local_files(
-    directory: &Path,
-    root: &Path,
-    ancestors: &mut BTreeSet<PathBuf>,
-    result: &mut Vec<PathBuf>,
-) -> Result<()> {
-    let resolved = directory
-        .canonicalize()
-        .with_context(|| format!("resolve source directory {}", directory.display()))?;
-    ensure!(
-        resolved.starts_with(root),
-        "local source escapes its graph root: {}",
-        directory.display()
-    );
-    ensure!(
-        ancestors.insert(resolved.clone()),
-        "cyclic local source directory: {}",
-        directory.display()
-    );
-    let mut entries = fs::read_dir(directory)?
-        .map(|entry| entry.map(|entry| entry.path()))
-        .collect::<std::io::Result<Vec<_>>>()?;
-    entries.sort();
-    for path in entries {
-        if NON_SOURCE
-            .iter()
-            .any(|name| path.file_name().is_some_and(|file| file == *name))
-        {
-            continue;
-        }
-        ensure!(
-            path.canonicalize()?.starts_with(root),
-            "local source escapes its graph root: {}",
-            path.display()
-        );
-        if path.is_dir() {
-            local_files(&path, root, ancestors, result)?;
-        } else if path.is_file() {
-            result.push(path);
-        } else {
-            bail!("unsupported local source entry: {}", path.display());
-        }
-    }
-    ancestors.remove(&resolved);
-    Ok(())
-}
-
 pub fn local_source_files(directory: &Path, root: &Path) -> Result<Vec<PathBuf>> {
-    let root = root.canonicalize()?;
-    let mut result = Vec::new();
-    local_files(directory, &root, &mut BTreeSet::new(), &mut result)?;
-    Ok(result)
+    files(directory, root, NON_SOURCE, &[])
 }
 
 fn excluded(path: &Path, names: &[&str]) -> bool {
