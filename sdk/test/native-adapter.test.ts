@@ -78,22 +78,31 @@ test("byte marshaling and derivation path convert buffers and slices", () => {
   expect(seen[1]).not.toBe(backing.buffer);
   expect(new Uint8Array(seen[1]!)).toStrictEqual(u8(10, 20, 30));
 
-  const shared = new Uint8Array(new SharedArrayBuffer(3));
-  shared.set([4, 5, 6]);
-  backend.blsSecretKeyGen(shared);
-  expect(seen[2]).toBeInstanceOf(ArrayBuffer);
-  expect(new Uint8Array(seen[2]!)).toStrictEqual(u8(4, 5, 6));
-
   expect(backend.blsAggregateSignatures([owned, slice])).toStrictEqual(u8(7));
-  expect(seen[3]).toBe(owned.buffer);
-  expect(new Uint8Array(seen[4]!)).toStrictEqual(u8(10, 20, 30));
+  expect(seen[2]).toBe(owned.buffer);
+  expect(new Uint8Array(seen[3]!)).toStrictEqual(u8(10, 20, 30));
 
   const path = new Uint32Array([12381, 0, 0, 1]);
   expect(backend.blsSecretFromSeedEip2333(slice, path)).toStrictEqual(u8(42));
-  expect(new Uint8Array(seen[5]!)).toStrictEqual(u8(10, 20, 30));
+  expect(new Uint8Array(seen[4]!)).toStrictEqual(u8(10, 20, 30));
   expect(Array.isArray(seenPath)).toBe(true);
   expect(seenPath).toEqual([12381, 0, 0, 1]);
 });
+
+test.skipIf(typeof SharedArrayBuffer === "undefined")(
+  "shared byte buffers are copied before they cross the native boundary",
+  () => {
+    const backend = makeAdapter({
+      blsSecretKeyGen: (ab: ArrayBuffer) => {
+        expect(ab).toBeInstanceOf(ArrayBuffer);
+        return ab;
+      },
+    });
+    const shared = new Uint8Array(new SharedArrayBuffer(3));
+    shared.set([4, 5, 6]);
+    expect(backend.blsSecretKeyGen(shared)).toStrictEqual(u8(4, 5, 6));
+  },
+);
 
 test("numerics converts signs, orderings, and division tuples", () => {
   let cmpArgs: unknown[] = [];
