@@ -72,6 +72,9 @@ listen=0
 rpcuser=rpc
 rpcpassword=rpc
 rpcport={rpc_port}
+# Core 32 defaults to 16 RPC connections. Five validators fetching even eight
+# blocks each can fill that pool and stall other clients until idle timeout.
+rpcmaxconnections=128
 # Default ancestor/descendant limit is 25; contract regtests chain many
 # commit/reveal pairs on one identity before the auto-miner confirms a block.
 limitancestorcount=500
