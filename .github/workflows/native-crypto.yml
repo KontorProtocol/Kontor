@@ -2,7 +2,7 @@ name: Native crypto qualification
 
 on:
   pull_request:
-    paths:
+    paths: &inputs
       - "core/vendor/**"
       - "core/Cargo.toml"
       - "core/Cargo.lock"
@@ -10,38 +10,23 @@ on:
       - "tools/kontor"
       - "core/kontor-build/Cargo.toml"
       - "core/kontor-build/Cargo.lock"
-      - "core/kontor-build/src/native_crypto.rs"
-      - "core/kontor-build/src/native_crypto/**"
-      - "core/kontor-build/src/main.rs"
-      - "core/kontor-build/src/lib.rs"
-      - "core/kontor-build/src/build_artifacts.rs"
-      - "core/kontor-build/src/canonical_json.rs"
-      - "core/kontor-build/src/container.rs"
-      - "core/kontor-build/src/execution_definition.rs"
-      - "core/kontor-build/src/source_identity.rs"
-      - "core/kontor-build/src/symbol_audit.rs"
+      # Default-include kontor-build sources so transitive helpers (such as
+      # native_lock.rs, object_tools.rs, and toolchain.rs) cannot silently
+      # bypass qualification; exclude only unrelated scopes.
+      - "core/kontor-build/src/**"
+      - "!core/kontor-build/src/ci_scope/**"
+      - "!core/kontor-build/src/ci_scope.rs"
+      - "!core/kontor-build/src/diagnostics/**"
+      - "!core/kontor-build/src/diagnostics.rs"
+      - "!core/kontor-build/src/node_evidence/comparison/**"
+      - "!core/kontor-build/src/stack_evidence/**"
+      - "!core/kontor-build/src/stack_evidence.rs"
+      - "!core/kontor-build/src/workload/**"
+      - "!core/kontor-build/src/workload.rs"
       - ".github/workflows/native-crypto.yml"
   push:
-    branches: [main, feature/protocol-native-crypto]
-    paths:
-      - "core/vendor/**"
-      - "core/Cargo.toml"
-      - "core/Cargo.lock"
-      - "tools/native-crypto/**"
-      - "tools/kontor"
-      - "core/kontor-build/Cargo.toml"
-      - "core/kontor-build/Cargo.lock"
-      - "core/kontor-build/src/native_crypto.rs"
-      - "core/kontor-build/src/native_crypto/**"
-      - "core/kontor-build/src/main.rs"
-      - "core/kontor-build/src/lib.rs"
-      - "core/kontor-build/src/build_artifacts.rs"
-      - "core/kontor-build/src/canonical_json.rs"
-      - "core/kontor-build/src/container.rs"
-      - "core/kontor-build/src/execution_definition.rs"
-      - "core/kontor-build/src/source_identity.rs"
-      - "core/kontor-build/src/symbol_audit.rs"
-      - ".github/workflows/native-crypto.yml"
+    branches: [main]
+    paths: *inputs
   workflow_dispatch:
 
 permissions:

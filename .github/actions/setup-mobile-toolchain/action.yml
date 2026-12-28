@@ -1,0 +1,73 @@
+name: Set up mobile build toolchain
+description: Configure Rust, sccache, Cargo cache, optional Node.js, and Android NDK tools for mobile builds.
+inputs:
+  platform:
+    description: Target mobile platform (ios or android).
+    required: true
+  targets:
+    description: Optional space-separated Rust target triples to install.
+    required: false
+    default: ""
+  setup-node:
+    description: Install the pinned Node.js version from tools/build.json.
+    required: false
+    default: "false"
+outputs:
+  ndk-path:
+    description: Path to the installed Android NDK (empty on iOS).
+    value: ${{ steps.ndk.outputs.ndk-path }}
+runs:
+  using: composite
+  steps:
+    - name: Validate mobile platform input
+      shell: bash
+      env:
+        PLATFORM: ${{ inputs.platform }}
+      run: |
+        if [[ "$PLATFORM" != "ios" && "$PLATFORM" != "android" ]]; then
+          echo "Unsupported mobile platform: $PLATFORM" >&2
+          exit 1
+        fi
+    - name: Read pinned Node version
+      if: inputs.setup-node == 'true'
+      id: sdk-node
+      shell: bash
+      run: echo "version=$(jq -r .node.version tools/build.json)" >> "$GITHUB_OUTPUT"
+    - name: Setup Node.js
+      if: inputs.setup-node == 'true'
+      uses: actions/setup-node@v7
+      with:
+        node-version: ${{ steps.sdk-node.outputs.version }}
+    - uses: dtolnay/rust-toolchain@1.100.0
+    - name: Add Rust targets
+      if: inputs.targets != ''
+      shell: bash
+      env:
+        TARGETS: ${{ inputs.targets }}
+      run: |
+        read -ra target_list <<< "$TARGETS"
+        rustup target add "${target_list[@]}"
+    - uses: mozilla-actions/sccache-action@v0.0.11
+    - name: Cache Cargo registry
+      uses: actions/cache@v6
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+        key: cargo-registry-mobile-${{ inputs.platform }}-${{ hashFiles('**/Cargo.lock') }}
+        restore-keys: cargo-registry-mobile-${{ inputs.platform }}-
+    - name: Install cargo-ndk (Android)
+      if: inputs.platform == 'android'
+      # Prebuilt binary: `cargo install` would compile it from source
+      # (several minutes) on every run. Pinned to a major because v4
+      # dropped --no-strip (see sdk-native/build-mobile.sh).
+      uses: taiki-e/install-action@v2
+      with:
+        tool: cargo-ndk@4
+    - name: Setup Android NDK
+      if: inputs.platform == 'android'
+      uses: nttld/setup-ndk@v1
+      id: ndk
+      with:
+        ndk-version: r30

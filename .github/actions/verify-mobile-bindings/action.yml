@@ -1,0 +1,37 @@
+name: Verify mobile UniFFI bindings
+description: Regenerate sdk-native JSI bindings, reject drift, and verify KontorBackend conformance.
+runs:
+  using: composite
+  steps:
+    - name: Install sdk-native deps
+      shell: bash
+      working-directory: ./sdk-native
+      run: npm ci
+    - name: Generate bindings
+      shell: bash
+      working-directory: ./sdk-native
+      run: npm run ubrn:generate
+    # The generated bindings are committed (the published package ships
+    # them); fail if the checked-in copies drifted from the generator's
+    # output for the current Rust surface. `git add -N` first so files
+    # the generator newly emits (untracked, hence invisible to plain
+    # `git diff`) also fail the gate.
+    - name: Assert committed bindings match the generator output
+      shell: bash
+      run: |
+        git add -N sdk-native/src/generated sdk-native/cpp
+        git diff --exit-code -- sdk-native/src/generated sdk-native/cpp
+    - name: Type-check @kontor/sdk-native against generated bindings
+      shell: bash
+      working-directory: ./sdk-native
+      run: npm run typecheck
+    # Verify the native backend adapter conforms to KontorBackend against
+    # the freshly-generated @kontor/sdk-native wrapper (the
+    # `const _conforms: KontorBackend = native` assertion). tsconfig.native
+    # maps @kontor/sdk-native to ../sdk-native/src/index.ts.
+    - name: Type-check SDK native backend (KontorBackend conformance)
+      shell: bash
+      working-directory: ./sdk
+      run: |
+        npm ci
+        npx tsc -p tsconfig.native.json
