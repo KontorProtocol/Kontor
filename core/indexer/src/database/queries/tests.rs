@@ -2743,25 +2743,8 @@ async fn test_insert_and_select_batch() -> Result<()> {
 
     insert_batch(&conn, 1, height, &hash.to_string(), b"cert1", false).await?;
 
-    // Insert two batch transactions
-    insert_transaction(
-        &conn,
-        TransactionRow::builder()
-            .height(height)
-            .batch_height(1)
-            .txid("aa".repeat(32))
-            .build(),
-    )
-    .await?;
-    insert_transaction(
-        &conn,
-        TransactionRow::builder()
-            .height(height)
-            .batch_height(1)
-            .txid("bb".repeat(32))
-            .build(),
-    )
-    .await?;
+    let decided = ["bb".repeat(32), "aa".repeat(32)];
+    insert_batch_txids(&conn, 1, &decided).await?;
 
     let result = select_batch(&conn, 1).await?;
     assert!(result.is_some());
@@ -2769,9 +2752,7 @@ async fn test_insert_and_select_batch() -> Result<()> {
     assert_eq!(batch.anchor_height, height);
     assert_eq!(batch.anchor_hash, hash.to_string());
     assert_eq!(batch.certificate, b"cert1");
-    assert_eq!(batch.txids.len(), 2);
-    assert_eq!(batch.txids[0], "aa".repeat(32));
-    assert_eq!(batch.txids[1], "bb".repeat(32));
+    assert_eq!(batch.txids, decided);
 
     // Non-existent batch
     assert!(select_batch(&conn, 999).await?.is_none());
@@ -2845,54 +2826,71 @@ async fn test_select_batches_from_anchor() -> Result<()> {
     let hash100 = new_mock_block_hash(100);
     let hash200 = new_mock_block_hash(200);
 
-    // Batch at anchor 100
+    let first = ["aa".repeat(32)];
+    let second = ["bb".repeat(32), "cc".repeat(32)];
     insert_batch(&conn, 1, 100, &hash100.to_string(), b"cert1", false).await?;
-    insert_transaction(
-        &conn,
-        TransactionRow::builder()
-            .height(100)
-            .batch_height(1)
-            .txid("aa".repeat(32))
-            .build(),
-    )
-    .await?;
-
-    // Batch at anchor 200
+    insert_batch_txids(&conn, 1, &first).await?;
     insert_batch(&conn, 2, 200, &hash200.to_string(), b"cert2", false).await?;
-    insert_transaction(
-        &conn,
-        TransactionRow::builder()
-            .height(200)
-            .batch_height(2)
-            .txid("bb".repeat(32))
-            .build(),
-    )
-    .await?;
-    insert_transaction(
-        &conn,
-        TransactionRow::builder()
-            .height(200)
-            .batch_height(2)
-            .txid("cc".repeat(32))
-            .build(),
-    )
-    .await?;
+    insert_batch_txids(&conn, 2, &second).await?;
 
     // Query from anchor 200 — should only return the second batch
     let results = select_batches_from_anchor(&conn, 200).await?;
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].consensus_height, 2);
     assert_eq!(results[0].anchor_height, 200);
-    assert_eq!(results[0].txids.len(), 2);
+    assert_eq!(results[0].txids, second);
 
     // Query from anchor 100 — should return both
     let results = select_batches_from_anchor(&conn, 100).await?;
     assert_eq!(results.len(), 2);
     assert_eq!(results[0].consensus_height, 1);
-    assert_eq!(results[0].txids.len(), 1);
+    assert_eq!(results[0].txids, first);
     assert_eq!(results[1].consensus_height, 2);
-    assert_eq!(results[1].txids.len(), 2);
+    assert_eq!(results[1].txids, second);
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn batch_queries_never_infer_certified_ids_from_execution() -> Result<()> {
+    let (_reader, writer, _temp_dir) = new_test_db().await?;
+    let conn = writer.connection();
+    let hash = new_mock_block_hash(1);
+    insert_block(&conn, BlockRow::builder().height(1).hash(hash).build()).await?;
+    for height in 1..=3 {
+        insert_batch(&conn, height, 1, &hash.to_string(), b"cert", false).await?;
+    }
+    // Height 1 is an empty heartbeat. Height 2 models legacy execution
+    // without a recorded decision list. Height 3 was only partly replayed.
+    let decided = ["cc".repeat(32), "bb".repeat(32)];
+    insert_batch_txids(&conn, 3, &decided).await?;
+    for (height, txid) in [(2, "aa".repeat(32)), (3, decided[1].clone())] {
+        insert_transaction(
+            &conn,
+            TransactionRow::builder()
+                .height(1)
+                .batch_height(height)
+                .txid(txid)
+                .build(),
+        )
+        .await?;
+    }
+    assert!(select_batch(&conn, 2).await?.unwrap().txids.is_empty());
+    for batches in [
+        select_batches_in_range(&conn, 1, 3).await?,
+        select_batches_from_anchor(&conn, 1).await?,
+    ] {
+        assert_eq!(batches.len(), 3);
+        assert_eq!(batches[0].consensus_height, 1);
+        assert!(batches[0].txids.is_empty());
+        assert_eq!(batches[1].consensus_height, 2);
+        assert!(batches[1].txids.is_empty());
+        assert_eq!(batches[2].txids, decided);
+    }
+
+    rollback_to_height(&conn, 0).await?;
+    assert!(get_transaction_by_txid(&conn, &decided[1]).await?.is_none());
+    assert_eq!(select_batch(&conn, 3).await?.unwrap().txids, decided);
     Ok(())
 }
 
