@@ -121,6 +121,8 @@ pub async fn select_latest_consensus_height(conn: &Connection) -> Result<Option<
     Ok(row.get::<Option<u64>>(0)?)
 }
 
+/// Returns the recorded decision. Without recorded IDs, including on legacy
+/// databases, the ID list is empty. Execution rows cannot recover that list.
 pub async fn select_batch(
     conn: &Connection,
     consensus_height: u64,
@@ -146,6 +148,7 @@ pub async fn select_min_batch_height(conn: &Connection) -> Result<Option<u64>, E
     Ok(row.get::<Option<u64>>(0)?)
 }
 
+/// Uses the same recorded ID lists as [`select_batch`], including empty batches.
 pub async fn select_batches_from_anchor(
     conn: &Connection,
     from_anchor: u64,
@@ -161,6 +164,7 @@ pub async fn select_batches_from_anchor(
     .await
 }
 
+/// Uses the same recorded ID lists as [`select_batch`], including empty batches.
 pub async fn select_batches_in_range(
     conn: &Connection,
     start: u64,
@@ -174,11 +178,8 @@ pub async fn select_batches_in_range(
     .await
 }
 
-/// Load batches with their CERTIFIED txid lists (`batch_txids`, written at
-/// decide time) — not the `transactions` join: execution rows are absent for
-/// record-only batches and cascade-deleted by rollbacks, so deriving the
-/// served value from them diverges from the certificate. Rows recorded before
-/// `batch_txids` existed fall back to the `transactions` join.
+// The left join keeps empty heartbeats. A filtered replay can execute only
+// part of a decision, so transaction rows cannot supply missing IDs.
 async fn query_batches(
     conn: &Connection,
     index_hint: &str,
@@ -215,35 +216,6 @@ async fn query_batches(
                 certificate: row.get(4)?,
                 txids: txid.into_iter().collect(),
             });
-        }
-    }
-
-    // Legacy fallback: batches recorded before the batch_txids table existed
-    // have no certified rows — recover their txids from the transactions join
-    // (valid only while those execution rows survive, which matched the old
-    // serving behavior anyway). One query for all such heights.
-    let legacy: Vec<u64> = results
-        .iter()
-        .filter(|r| !r.is_block && r.txids.is_empty())
-        .map(|r| r.consensus_height)
-        .collect();
-    if !legacy.is_empty() {
-        let in_list = legacy
-            .iter()
-            .map(u64::to_string)
-            .collect::<Vec<_>>()
-            .join(",");
-        let sql = format!(
-            "SELECT batch_height, txid FROM transactions \
-             WHERE batch_height IN ({in_list}) ORDER BY batch_height, id"
-        );
-        let mut rows = conn.query(&sql, ()).await?;
-        while let Some(row) = rows.next().await? {
-            let height: u64 = row.get(0)?;
-            let txid: String = row.get(1)?;
-            if let Some(r) = results.iter_mut().find(|r| r.consensus_height == height) {
-                r.txids.push(txid);
-            }
         }
     }
 
