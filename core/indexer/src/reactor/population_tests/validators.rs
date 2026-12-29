@@ -24,13 +24,13 @@ use crate::runtime::{
 };
 use crate::test_utils::{new_mock_block_hash, test_runtime_with_genesis_config};
 
-pub(super) struct Population {
-    pub(super) genesis: GenesisParameters,
+struct Population {
+    genesis: GenesisParameters,
     incoming: Vec<GenesisValidator>,
 }
 
-pub(super) struct Scheduled {
-    pub(super) due: u64,
+struct Scheduled {
+    due: u64,
     liquid: BTreeMap<String, Decimal>,
     supply: Decimal,
     burner: Decimal,
@@ -58,11 +58,7 @@ pub(super) fn execution_fee(runtime: &Runtime, usage: ExecutionUsage) -> Result<
 }
 
 impl Population {
-    pub(super) fn members(&self) -> impl Iterator<Item = &GenesisValidator> {
-        self.genesis.validators.iter().chain(&self.incoming)
-    }
-
-    pub(super) fn new(active: usize, replacements: usize, seed: [u8; 32]) -> Result<Self> {
+    fn new(active: usize, replacements: usize, seed: [u8; 32]) -> Result<Self> {
         ensure!(
             active > 0 && replacements <= active,
             "invalid fixture population"
@@ -132,7 +128,7 @@ impl Population {
         ))
     }
 
-    pub(super) async fn schedule(&self, runtime: &mut Runtime) -> Result<Scheduled> {
+    async fn schedule(&self, runtime: &mut Runtime) -> Result<Scheduled> {
         ensure!(
             !self.incoming.is_empty(),
             "transition fixture requires replacements"

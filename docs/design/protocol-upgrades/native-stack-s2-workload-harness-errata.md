@@ -1,5 +1,10 @@
 # Workload harness implementation errata
 
+> Historical reference. The in-process runner has been retired. See
+> [archived workloads](../../../tools/native-stack/README.md#archived-workloads)
+> for capture verification and [future storage calibration](../../ci.md#future-storage-calibration)
+> for the planned regtest cluster work.
+
 This note amends the exact-field model in
 `native-stack-s2-workload-harness-v1.md`, whose approved SHA-256 is
 `4591f9d60881c8875eb5dddb5aa785c306861ce1a01dafaffe4ad2e72430ddb2`.

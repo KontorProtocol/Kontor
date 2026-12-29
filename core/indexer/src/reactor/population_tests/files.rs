@@ -7,8 +7,8 @@ use kontor_crypto::{LedgerFrontier, aggregate_root_from_files};
 use sha2::{Digest, Sha256};
 use stdlib::KeyPath;
 
-use super::super::super::storage::{Population, cursor, stored};
-use super::super::accounting::lifecycle_value;
+use super::lifecycle_value;
+use super::storage::{Population, cursor, stored};
 use crate::database::types::{
     bytes_to_field_element, field_element_to_bytes, validate_padded_len, validate_root,
 };
@@ -40,51 +40,9 @@ pub(super) struct FileWorkload {
     growth: Decimal,
     step_start: usize,
     step: u64,
-    api_namespace: bool,
-}
-
-#[derive(Clone)]
-pub(super) struct FileProgress {
-    created: usize,
-    folded: usize,
-    roots: Vec<Vec<u8>>,
-}
-
-impl FileProgress {
-    pub(super) fn advance(
-        &self,
-        recipe: &FileWorkload,
-        created_in_recipe: usize,
-        fold: bool,
-    ) -> Result<Self> {
-        ensure!(created_in_recipe <= recipe.len());
-        let created = recipe.step_start + created_in_recipe;
-        ensure!(created >= self.created, "file progress moved backwards");
-        let mut next = self.clone();
-        next.created = created;
-        if fold && next.created > next.folded {
-            next.roots.push(recipe.aggregate_prefix(next.created)?);
-            next.folded = next.created;
-        }
-        Ok(next)
-    }
-
-    pub(super) async fn check(&self, runtime: &mut Runtime, recipe: &FileWorkload) -> Result<()> {
-        recipe
-            .check_prefix(runtime, self.created, self.folded, &self.roots)
-            .await
-    }
 }
 
 impl FileWorkload {
-    pub(super) fn initial_progress(&self) -> Result<FileProgress> {
-        ensure!(self.step_start == 0);
-        Ok(FileProgress {
-            created: 0,
-            folded: 0,
-            roots: vec![self.aggregate_prefix(0)?],
-        })
-    }
     pub(super) async fn prepare(runtime: &mut Runtime, count: usize) -> Result<Self> {
         let baseline_count = api::agreement_count(runtime).await?;
         let mut existing = api::get_all_active_agreements(runtime).await?;
@@ -124,7 +82,6 @@ impl FileWorkload {
             growth,
             step_start: 0,
             step: 0,
-            api_namespace: false,
         };
         workload.roots.push(workload.aggregate_root()?);
         workload.append(count)?;
@@ -144,18 +101,6 @@ impl FileWorkload {
             .context("file recipe index overflow")?;
         next.step_start = next.agreements.len();
         next.append(self.len())?;
-        Ok(next)
-    }
-
-    pub(super) fn api_descriptors(&self, count: usize) -> Result<Self> {
-        let mut next = self.clone();
-        next.agreements.clear();
-        next.roots.clear();
-        next.step_start = 0;
-        next.step = 0;
-        next.api_namespace = true;
-        next.roots.push(next.aggregate_root()?);
-        next.append(count)?;
         Ok(next)
     }
 
@@ -185,7 +130,7 @@ impl FileWorkload {
     }
 
     fn append(&mut self, count: usize) -> Result<()> {
-        ensure!(count > 0 && count <= if self.api_namespace { 20_000 } else { 100 });
+        ensure!(count > 0 && count <= 100);
         let mut ids = self.active_ids.clone();
         ids.extend(
             self.agreements
@@ -194,9 +139,7 @@ impl FileWorkload {
         );
         for index in 0..count {
             let mut digest = Sha256::new();
-            if self.api_namespace {
-                digest.update(b"kontor-timed-api-file-v1");
-            } else if self.step == 0 {
+            if self.step == 0 {
                 digest.update(b"kontor-signed-workload-file-v1");
             } else {
                 digest.update(b"kontor-signed-workload-file-sequence-v1");
@@ -204,9 +147,7 @@ impl FileWorkload {
             }
             digest.update(u64::try_from(index)?.to_be_bytes());
             let nonce: [u8; 32] = digest.finalize().into();
-            let suffix = if self.api_namespace {
-                format!("api-{index}")
-            } else if self.step == 0 {
+            let suffix = if self.step == 0 {
                 index.to_string()
             } else {
                 format!("{}-{index}", self.step)
@@ -257,13 +198,6 @@ impl FileWorkload {
 
     pub(super) fn len(&self) -> usize {
         self.agreements.len() - self.step_start
-    }
-
-    pub(super) fn ids(&self) -> Vec<String> {
-        self.agreements[self.step_start..]
-            .iter()
-            .map(|file| file.descriptor.file_id.clone())
-            .collect()
     }
 
     pub(super) fn burn(&self, index: usize) -> Decimal {

@@ -1,10 +1,12 @@
 use anyhow::{Result, ensure};
-use indexer_types::ContractAddress;
+use indexer_types::{BlockRow, ContractAddress};
 use stdlib::Wavey;
 
-use super::super::{ANCHOR_HEIGHT, test_provenance};
+use super::{ANCHOR_HEIGHT, test_provenance};
+use crate::database::queries::insert_block;
 use crate::runtime::wit::Signer;
 use crate::runtime::{Runtime, TransactionContext, from_wave_expr, to_wave_expr};
+use crate::test_utils::{new_mock_block_hash, test_runtime};
 
 const PAGE_SIZE: usize = 128;
 
@@ -25,7 +27,7 @@ fn expression(cursor: Option<String>, limit: usize, descending: bool) -> String 
     )
 }
 
-pub(super) async fn prepare(runtime: &mut Runtime, entries: usize) -> Result<ContractAddress> {
+async fn prepare(runtime: &mut Runtime, entries: usize) -> Result<ContractAddress> {
     ensure!(
         (1..=100_000_000).contains(&entries),
         "fixture keys must retain eight-digit lexical order"
@@ -35,7 +37,7 @@ pub(super) async fn prepare(runtime: &mut Runtime, entries: usize) -> Result<Con
     Ok(contract)
 }
 
-pub(super) async fn publish(runtime: &mut Runtime, height: u64) -> Result<ContractAddress> {
+async fn publish(runtime: &mut Runtime, height: u64) -> Result<ContractAddress> {
     let core = Signer::Core(Box::new(Signer::Nobody));
     let contract = ContractAddress {
         name: "mixedpages".into(),
@@ -55,18 +57,14 @@ pub(super) async fn publish(runtime: &mut Runtime, height: u64) -> Result<Contra
             &core,
             runtime.core_payment(),
             &contract.name,
-            include_bytes!("../../../../../../../test-contracts/binaries/workload_storage.wasm.br"),
+            include_bytes!("../../../../../test-contracts/binaries/workload_storage.wasm.br"),
             &test_provenance()?,
         )
         .await?;
     Ok(contract)
 }
 
-pub(super) async fn seed(
-    runtime: &mut Runtime,
-    contract: &ContractAddress,
-    entries: usize,
-) -> Result<()> {
+async fn seed(runtime: &mut Runtime, contract: &ContractAddress, entries: usize) -> Result<()> {
     let core = Signer::Core(Box::new(Signer::Nobody));
     for start in (0..entries).step_by(PAGE_SIZE) {
         let count = PAGE_SIZE.min(entries - start);
@@ -97,7 +95,7 @@ fn page(round: usize, count: usize, rounds: usize) -> (usize, bool) {
     (position % pages, position >= pages)
 }
 
-pub(super) fn call(round: usize, count: usize, rounds: usize) -> String {
+fn call(round: usize, count: usize, rounds: usize) -> String {
     let (page, descending) = page(round, count, rounds);
     let cursor = (page > 0).then(|| {
         key(if descending {
@@ -129,17 +127,12 @@ fn expected_entries(round: usize, count: usize, rounds: usize) -> Vec<Entry> {
     }
 }
 
-#[cfg(target_os = "linux")]
-pub(super) fn expected_wave(round: usize, count: usize, rounds: usize) -> String {
-    to_wave_expr(expected_entries(round, count, rounds))
-}
-
-pub(super) fn check(round: usize, count: usize, rounds: usize, value: &str) -> Result<()> {
+fn check(round: usize, count: usize, rounds: usize, value: &str) -> Result<()> {
     ensure!(from_wave_expr::<Vec<Entry>>(value) == expected_entries(round, count, rounds));
     Ok(())
 }
 
-pub(super) async fn check_boundaries(
+async fn check_boundaries(
     runtime: &mut Runtime,
     contract: &ContractAddress,
     count: usize,
@@ -181,4 +174,26 @@ fn workload_pagination_samples_both_ends_and_directions() {
         call(3, 10_000, 5),
         "entries-page(some(\"entry-00000016\"), 128, true)"
     );
+}
+
+#[tokio::test]
+async fn pages_match_both_directions_and_cursor_boundaries() -> Result<()> {
+    let (mut runtime, _dir, _name) = test_runtime().await?;
+    insert_block(
+        &runtime.get_storage_conn(),
+        BlockRow::builder()
+            .height(ANCHOR_HEIGHT)
+            .hash(new_mock_block_hash(u32::try_from(ANCHOR_HEIGHT)?))
+            .build(),
+    )
+    .await?;
+    let entries = 257;
+    let contract = prepare(&mut runtime, entries).await?;
+    for round in 0..5 {
+        let value = runtime
+            .execute_system_view(&contract, &call(round, entries, 5))
+            .await?;
+        check(round, entries, 5, &value)?;
+    }
+    check_boundaries(&mut runtime, &contract, entries).await
 }
