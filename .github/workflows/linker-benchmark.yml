@@ -1,0 +1,100 @@
+name: Linker benchmark
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/linker-benchmark.yml
+      - tools/ci/linkers/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linker-benchmark-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  measure:
+    name: Measure ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: x64-control, os: ubuntu-latest, variant: control}
+          - {name: arm-control, os: ubuntu-24.04-arm, variant: control}
+          - {name: arm-lld, os: ubuntu-24.04-arm, variant: lld}
+          - {name: mac-control, os: macos-latest, variant: control}
+          - {name: mac-lld, os: macos-latest, variant: lld}
+          - {name: repro-control, os: ubuntu-24.04-arm, variant: control}
+          - {name: repro-lld, os: ubuntu-24.04-arm, variant: lld}
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.0"
+      RUSTC_WRAPPER: ""
+      CCACHE_DISABLE: "1"
+      CARGO_BUILD_JOBS: "2"
+      VARIANT: ${{ matrix.variant }}
+      SAMPLE: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          components: llvm-tools-preview
+      - name: Record runner and toolchain
+        run: |
+          echo "Runner $ImageOS $ImageVersion"
+          rustc -vV
+          echo "BENCH=$RUNNER_TEMP/bench" >> "$GITHUB_ENV"
+      - name: Run pinned contracts and SDK reproduction
+        if: startsWith(matrix.name, 'repro-')
+        run: bash tools/ci/linkers/reproduce.sh "$VARIANT" "$BENCH"
+      - name: Qualify the Linux node
+        if: runner.os == 'Linux' && !startsWith(matrix.name, 'repro-')
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          docker build --target protocol-bundle-qualification -t linker-bench .
+          mkdir -p "$BENCH"
+          docker run --rm -v "$BENCH:/bench" linker-bench \
+            bash tools/ci/linkers/node.sh "$VARIANT" /bench
+      - name: Qualify the macOS node
+        if: runner.os == 'macOS'
+        run: |
+          brew install boost zeromq
+          bash tools/ci/linkers/node.sh "$VARIANT" "$BENCH"
+      - name: Check actual linker and summarize
+        run: bash tools/ci/linkers/summarize.sh "$BENCH/results" "$SAMPLE" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: bench-${{ matrix.name }}
+          path: ${{ runner.temp }}/bench/results
+          retention-days: 7
+          if-no-files-found: error
+
+  compare:
+    needs: measure
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-kontor-tools
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: bench-*
+          path: ${{ runner.temp }}/samples
+      - name: Check cross-platform execution and compare observations
+        run: bash tools/ci/linkers/compare.sh "$RUNNER_TEMP/samples"
+      - name: Collect timings
+        run: |
+          for sample in "$RUNNER_TEMP"/samples/bench-*; do
+            name=${sample##*/bench-}
+            bash tools/ci/linkers/summarize.sh "$sample" "$name"
+            echo
+          done >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linker-comparisons
+          path: ${{ runner.temp }}/samples/comparison/*.json
